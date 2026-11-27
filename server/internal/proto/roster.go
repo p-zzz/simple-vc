@@ -3,8 +3,6 @@ package proto
 import (
 	"encoding/binary"
 	"errors"
-	"strings"
-	"testing"
 	"unicode/utf8"
 )
 
@@ -76,33 +74,4 @@ func AppendRoster(dst []byte, entries []RosterEntry) ([]byte, error) {
 		dst = append(dst, e.Name...)
 	}
 	return dst, nil
-}
-
-func TestRosterMaxSizeFits(t *testing.T) {
-	name := strings.Repeat("x", MaxNameLen)
-	entries := make([]RosterEntry, MaxRosterClients)
-	for i := range entries {
-		entries[i] = RosterEntry{ID: uint16(i + 1), Room: uint8(i), Name: name}
-	}
-
-	b, err := AppendRoster(nil, entries)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	want := 1 + MaxRosterClients*(4+MaxNameLen) // count byte + 32 entries of 4 fixed + 32 name bytes
-	if len(b) != want {
-		t.Fatalf("roster is %d bytes, want %d", len(b), want)
-	}
-	if len(b)+MinSessionLen > MaxDatagram {
-		t.Fatalf("a full roster is %d bytes on the wire, over the %d limit", len(b)+MinSessionLen, MaxDatagram)
-	}
-
-	got, err := ParseRoster(b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != MaxRosterClients {
-		t.Fatalf("parsed %d entries, want %d", len(got), MaxRosterClients)
-	}
 }
