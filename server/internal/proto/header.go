@@ -38,7 +38,6 @@ type Header struct {
 }
 
 func ParseHeader(pkt []byte) (Header, []byte, error) {
-	// check size
 	if len(pkt) < MinSessionLen {
 		return Header{}, nil, ErrTooShort
 	}
