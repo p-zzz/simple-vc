@@ -1,0 +1,93 @@
+# Shared test vectors for the Go and C++ packet parsers.
+#
+# One case per line:   kind | name | packet bytes | expected
+#
+# Packet bytes: hex, spaces between bytes.
+#   XX*N  means byte XX repeated N times (00*16 = sixteen zero bytes).
+#   -     means no bytes at all.
+#
+# Kinds and what is parsed:
+#   header  a whole session packet. Header fields only: ParseHeader.
+#   voice   a VOICE plaintext (after decryption).
+#   ping    a PING plaintext.
+#   pong    a PONG plaintext.
+#   bye     a BYE plaintext (must be empty).
+#   roster  a ROSTER plaintext.
+#
+# Expected is either "ok ..." with the parsed fields, or "err <name>".
+# All numbers are decimal. flags, opus and name are hex byte strings.
+#
+#   header  ok type=T id=I counter=C rest=N     (N = bytes after the 11-byte header)
+#   voice   ok seq=S flags=FF opus=HEX          (opus= is empty when there are no bytes)
+#   ping    ok token=T room=R
+#   pong    ok token=T
+#   bye     ok
+#   roster  ok [id=I room=R name=HEX; id=I room=R name=HEX]     (ok [] when empty)
+#
+# Error names: too_short, too_long, not_session, empty_frame, too_many, bad_name.
+#
+# Extra rule for runners: for every "ok" roster case,
+# every proper prefix of the packet must be rejected (any error).
+
+# ---------- header ----------
+header | min_ok_voice            | 10 00 03 00 00 00 00 00 00 01 A4 00*16 | ok type=16 id=3 counter=420 rest=16
+header | min_ok_other_values     | 11 BE EF 01 02 03 04 05 06 07 08 00*16 | ok type=17 id=48879 counter=72623859790382856 rest=16
+header | max_size_ok             | 10 00*1199                             | ok type=16 id=0 counter=0 rest=1189
+header | unknown_session_type_ok | FF 00 07 00 00 00 00 00 00 00 2A 00*16 | ok type=255 id=7 counter=42 rest=16
+header | empty                   | -                                      | err too_short
+header | one_byte_short          | 10 00*25                               | err too_short
+header | one_byte_long           | 10 00*1200                             | err too_long
+header | handshake_type_full_len | 0F 00*26                               | err not_session
+header | hello_type_full_len     | 01 00*26                               | err not_session
+header | handshake_type_short    | 0F 00*4                                | err too_short
+header | length_checked_first    | 0F 00*1200                             | err too_long
+
+# ---------- voice ----------
+voice | normal                  | 12 34 00 DE AD BE EF | ok seq=4660 flags=00 opus=DEADBEEF
+voice | end_with_opus           | 12 34 01 DE AD BE EF | ok seq=4660 flags=01 opus=DEADBEEF
+voice | end_and_reserved_bit    | 12 34 81 DE AD BE EF | ok seq=4660 flags=81 opus=DEADBEEF
+voice | end_empty               | 12 34 01             | ok seq=4660 flags=01 opus=
+voice | end_reserved_empty      | 12 34 81             | ok seq=4660 flags=81 opus=
+voice | seq_max                 | FF FF 00 AA          | ok seq=65535 flags=00 opus=AA
+voice | seq_zero                | 00 00 00 AA          | ok seq=0 flags=00 opus=AA
+voice | empty_without_end       | 12 34 00             | err empty_frame
+voice | empty_reserved_only     | 12 34 80             | err empty_frame
+voice | two_bytes               | 12 34                | err too_short
+voice | no_bytes                | -                    | err too_short
+
+# ---------- ping ----------
+ping | normal     | AA BB CC DD EE | ok token=2864434397 room=238
+ping | zeros      | 00 00 00 00 00 | ok token=0 room=0
+ping | max_values | FF FF FF FF FF | ok token=4294967295 room=255
+ping | too_short  | AA BB CC DD    | err too_short
+ping | too_long   | AA BB CC DD EE FF | err too_long
+ping | empty      | -              | err too_short
+
+# ---------- pong ----------
+pong | normal    | AA BB CC DD    | ok token=2864434397
+pong | zero      | 00 00 00 00    | ok token=0
+pong | too_short | AA BB CC       | err too_short
+pong | too_long  | AA BB CC DD EE | err too_long
+pong | empty     | -              | err too_short
+
+# ---------- bye ----------
+bye | empty    | -  | ok
+bye | one_byte | 00 | err too_long
+
+# ---------- roster ----------
+roster | empty_roster         | 00                                      | ok []
+roster | one_entry            | 01 00 01 03 02 41 42                    | ok [id=1 room=3 name=4142]
+roster | two_entries          | 02 00 01 03 02 41 42 00 02 04 01 43     | ok [id=1 room=3 name=4142; id=2 room=4 name=43]
+roster | non_ascii_name       | 01 00 05 00 02 C3 A9                    | ok [id=5 room=0 name=C3A9]
+roster | name_32_bytes        | 01 00 09 02 20 61*32                    | ok [id=9 room=2 name=6161616161616161616161616161616161616161616161616161616161616161]
+roster | name_33_bytes        | 01 00 09 02 21 61*33                    | err bad_name
+roster | name_len_zero        | 01 00 01 03 00                          | err bad_name
+roster | invalid_utf8         | 01 00 01 03 01 FF                       | err bad_name
+roster | cut_utf8_sequence    | 01 00 01 03 01 C3                       | err bad_name
+roster | count_33             | 21                                      | err too_many
+roster | count_2_no_entries   | 02                                      | err too_short
+roster | count_2_one_entry    | 02 00 01 03 01 41                       | err too_short
+roster | name_len_past_end    | 01 00 01 03 02 41                       | err too_short
+roster | partial_fixed_part   | 01 00 01 03                             | err too_short
+roster | trailing_byte        | 01 00 01 03 01 41 FF                    | err too_long
+roster | empty_input          | -                                       | err too_short
