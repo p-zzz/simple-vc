@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(simple_vc_client LANGUAGES CXX)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -20,7 +21,7 @@ if(SVC_SANITIZE AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 # Packet code
-add_library(proto STATIC src/proto/proto.cpp)
+add_library(proto STATIC src/proto/proto.cpp src/proto/header.cpp)
 target_include_directories(proto PUBLIC src)
 target_link_libraries(proto PUBLIC svc_flags)
 
