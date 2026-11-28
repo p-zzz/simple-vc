@@ -1,0 +1,113 @@
+#include <cstddef>
+#include <fstream>
+#include <span>
+#include <sstream>
+#include <string>
+#include <vector>
+#include <cstdint>
+#include <format>
+
+#include "doctest.h"
+#include "proto/proto.hpp"
+
+namespace {
+
+std::string trim(std::string s) {
+    s.erase(s.find_last_not_of(' ') + 1);
+    s.erase(0, s.find_first_not_of(' '));
+    return s;
+}
+
+std::vector<std::string> split(const std::string& s, char c) {
+    std::vector<std::string> out;
+    std::istringstream ss(s);
+    std::string tok;
+    while (getline(ss, tok, c)) {
+        out.push_back(tok);
+    }
+    for (auto& x : out) x = trim(x);
+    return out;
+}
+
+std::string err_to_string(proto::Error err) {
+    switch (err) {
+        case proto::Error::ok:          return "ok";
+        case proto::Error::too_short:   return "too_short";
+        case proto::Error::too_long:    return "too_long";
+        case proto::Error::too_many:    return "too_many";
+        case proto::Error::not_session: return "not_session";
+        case proto::Error::empty_frame: return "empty_frame";
+        case proto::Error::bad_name:    return "bad_name";
+    }
+    return "?";
+}
+
+}
+
+std::vector<std::uint8_t> decode_hex(const std::string& s) {
+    std::vector<std::uint8_t> out;
+    if (s == "-") return out;
+    std::istringstream ss(s);
+    std::string tok;
+    while (ss >> tok) {
+        int count = 1;
+        std::size_t star = tok.find('*');
+        if (star != std::string::npos) {
+            count = std::stoi(tok.substr(star + 1));
+        }
+        for (int i = 1; i <= count; i++) {
+            out.push_back(static_cast<std::uint8_t>(std::stoi(tok.substr(0, star), nullptr, 16)));
+        }
+    }
+    return out;
+}
+
+std::string parse_case(const std::string& kind, const std::vector<std::uint8_t>& bytes) {
+    if (kind == "header") {
+        proto::Header h{};
+        std::span<const std::uint8_t> rest;
+        proto::Error err = proto::parse_header(bytes, h, rest);
+        if (err != proto::Error::ok) return std::string("err ") + err_to_string(err);
+        return std::format("ok type={} id={} counter={} rest={}",
+            static_cast<int>(h.type), h.id, h.counter, rest.size());
+    }
+
+    return "unknown kind "+ kind;
+}
+
+void test_vectors() {
+    std::ifstream f(VECTORS_PATH);
+    REQUIRE(f.is_open());
+    std::string line;
+    int ran = 0;
+    while (std::getline(f, line)) {
+        line = trim(line);
+        if (line.empty() || line.starts_with('#')) continue;
+        std::vector<std::string> fields = split(line, '|');
+        REQUIRE(fields.size() == 4);
+        INFO(fields[1]);
+        if (fields[0] != "header") continue;
+        CHECK(parse_case(fields[0], decode_hex(fields[2])) == fields[3]);
+        ran++;
+    }
+    CHECK(ran > 0);
+}
+
+
+TEST_CASE("decode_hex") {
+    CHECK(decode_hex("-").empty());
+    CHECK(decode_hex("10 00").size() == 2);
+    CHECK(decode_hex("A4*3 10") == std::vector<std::uint8_t>{0xA4, 0xA4, 0xA4, 0x10});
+}
+
+TEST_CASE("split") {
+    CHECK(split("a | b", '|').size() == 2);
+}
+
+TEST_CASE("trim") {
+    CHECK(trim("  x ") == "x");
+}
+
+TEST_CASE("test_vectors") {
+    test_vectors();
+}

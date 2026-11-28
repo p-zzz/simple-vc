@@ -26,7 +26,7 @@ target_include_directories(proto PUBLIC src)
 target_link_libraries(proto PUBLIC svc_flags)
 
 enable_testing()
-add_executable(proto_tests tests/main.cpp)
+add_executable(proto_tests tests/main.cpp tests/vectors_test.cpp)
 target_include_directories(proto_tests PRIVATE third_party/doctest)
 target_link_libraries(proto_tests PRIVATE proto)
 target_compile_definitions(proto_tests PRIVATE
