@@ -86,7 +86,23 @@ std::string parse_case(const std::string& kind, const std::vector<std::uint8_t>&
         if (err != proto::Error::ok) return std::string("err ") + err_to_string(err);
         return std::format("ok seq={} flags={:02X} opus={}", v.seq, v.flags, to_hex(v.opus));
     }
-
+    if (kind == "ping") {
+        proto::Ping p{};
+        proto::Error err = proto::parse_ping(bytes, p);
+        if (err != proto::Error::ok) return std::string("err ") + err_to_string(err);
+        return std::format("ok token={} room={}", p.token, p.room);
+    }
+    if (kind == "pong") {
+        proto::Pong p{};
+        proto::Error err = proto::parse_pong(bytes, p);
+        if (err != proto::Error::ok) return std::string("err ") + err_to_string(err);
+        return std::format("ok token={}", p.token);
+    }
+    if (kind == "bye") {
+        proto::Error err = proto::parse_bye(bytes);
+        if (err != proto::Error::ok) return std::string("err ") + err_to_string(err);
+        return std::format("ok");
+    }
     return "unknown kind "+ kind;
 }
 
@@ -95,7 +111,7 @@ void test_vectors() {
     REQUIRE(f.is_open());
     std::string line;
     int ran = 0;
-    const std::set<std::string> implemented = {"header", "voice"};
+    const std::set<std::string> implemented = {"header", "voice", "ping", "pong", "bye"};
     while (std::getline(f, line)) {
         line = trim(line);
         if (line.empty() || line.starts_with('#')) continue;

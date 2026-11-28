@@ -15,6 +15,9 @@ inline constexpr std::uint8_t first_session_type = 0x10;
 inline constexpr std::size_t voice_header_len = 3;
 inline constexpr std::uint8_t flag_end        = 0x01;
 
+inline constexpr std::size_t ping_len         = 5;
+inline constexpr std::size_t pong_len         = 4;
+
 enum class Error : std::uint8_t { ok, too_short, too_long, not_session, empty_frame, too_many, bad_name };
 const char* to_string(Error e);
 
@@ -42,11 +45,28 @@ struct Voice {
     std::span<const std::uint8_t> opus;
 };
 
+struct Ping {
+    std::uint32_t token;
+    std::uint8_t  room;
+};
+
+struct Pong {
+    std::uint32_t token;
+};
+
 [[nodiscard]] Error parse_header(std::span<const std::uint8_t> pkt,
                                 Header& out,
                                 std::span<const std::uint8_t>& rest);
 void put_header(std::span<std::uint8_t> dst, const Header& h);
 
 [[nodiscard]] Error parse_voice(std::span<const std::uint8_t> payload, Voice& out);
+
+[[nodiscard]] Error parse_ping(std::span<const std::uint8_t> payload, Ping& out);
+[[nodiscard]] Error parse_pong(std::span<const std::uint8_t> payload, Pong& out);
+
+std::size_t append_ping(std::span<std::uint8_t> dst, const Ping& p);
+std::size_t append_pong(std::span<std::uint8_t> dst, const Pong& p);
+
+[[nodiscard]] Error parse_bye(std::span<const std::uint8_t> payload);
 
 }   // namespace proto

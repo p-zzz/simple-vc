@@ -21,7 +21,7 @@ if(SVC_SANITIZE AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 # Packet code
-add_library(proto STATIC src/proto/proto.cpp src/proto/header.cpp src/proto/voice.cpp)
+add_library(proto STATIC src/proto/proto.cpp src/proto/header.cpp src/proto/voice.cpp src/proto/ping.cpp src/proto/bye.cpp)
 target_include_directories(proto PUBLIC src)
 target_link_libraries(proto PUBLIC svc_flags)
 
