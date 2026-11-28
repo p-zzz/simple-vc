@@ -6,6 +6,7 @@
 #include <vector>
 #include <cstdint>
 #include <format>
+#include <set>
 
 #include "doctest.h"
 #include "proto/proto.hpp"
@@ -42,6 +43,14 @@ std::string err_to_string(proto::Error err) {
     return "?";
 }
 
+std::string to_hex(std::span<const std::uint8_t> b) {
+    std::string out;
+    for (auto x : b) {
+        out += std::format("{:02X}", x);
+    }
+    return out;
+}
+
 }
 
 std::vector<std::uint8_t> decode_hex(const std::string& s) {
@@ -71,6 +80,12 @@ std::string parse_case(const std::string& kind, const std::vector<std::uint8_t>&
         return std::format("ok type={} id={} counter={} rest={}",
             static_cast<int>(h.type), h.id, h.counter, rest.size());
     }
+    if (kind == "voice") {
+        proto::Voice v{};
+        proto::Error err = proto::parse_voice(bytes, v);
+        if (err != proto::Error::ok) return std::string("err ") + err_to_string(err);
+        return std::format("ok seq={} flags={:02X} opus={}", v.seq, v.flags, to_hex(v.opus));
+    }
 
     return "unknown kind "+ kind;
 }
@@ -80,13 +95,14 @@ void test_vectors() {
     REQUIRE(f.is_open());
     std::string line;
     int ran = 0;
+    const std::set<std::string> implemented = {"header", "voice"};
     while (std::getline(f, line)) {
         line = trim(line);
         if (line.empty() || line.starts_with('#')) continue;
         std::vector<std::string> fields = split(line, '|');
         REQUIRE(fields.size() == 4);
         INFO(fields[1]);
-        if (fields[0] != "header") continue;
+        if (!implemented.contains(fields[0])) continue;
         CHECK(parse_case(fields[0], decode_hex(fields[2])) == fields[3]);
         ran++;
     }
@@ -106,6 +122,15 @@ TEST_CASE("split") {
 
 TEST_CASE("trim") {
     CHECK(trim("  x ") == "x");
+}
+
+TEST_CASE("to_hex") {
+    CHECK(to_hex(std::vector<std::uint8_t>{0xDE, 0xAD}) == "DEAD");
+    CHECK(to_hex(std::vector<std::uint8_t>{0x0A}) == "0A");
+}
+
+TEST_CASE("to_hex_and_back") {
+    CHECK(to_hex(decode_hex("DE AD BE EF")) == "DEADBEEF");
 }
 
 TEST_CASE("test_vectors") {
