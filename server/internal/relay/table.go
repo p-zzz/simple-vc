@@ -65,3 +65,25 @@ func (t *Table) Expire(now time.Time, timeout time.Duration) []*Client {
 	}
 	return cc
 }
+
+func (t *Table) Len() int {
+	return len(t.clients)
+}
+
+func (t *Table) All() []*Client {
+	out := make([]*Client, 0, t.Len())
+	for _, c := range t.clients {
+		out = append(out, c)
+	}
+	return out
+}
+
+func (t *Table) InRoom(room uint8) []*Client {
+	out := make([]*Client, 0, t.Len())
+	for _, c := range t.clients {
+		if c.Room == room {
+			out = append(out, c)
+		}
+	}
+	return out
+}

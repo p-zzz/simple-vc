@@ -74,3 +74,25 @@ func TestExpireWithBoundary(t *testing.T) {
 		t.Fatal("client should have expired 2nd check")
 	}
 }
+
+func TestInRoom(t *testing.T) {
+	tbl := NewTable()
+	for i := 1; i <= 3; i++ {
+		addr := netip.MustParseAddrPort(fmt.Sprintf("127.0.0.1:%d", 3000+i))
+		room := uint8(0)
+		if i == 3 {
+			room = 1
+		}
+		if _, err := tbl.Add(addr, "x", room); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lenRoom0 := len(tbl.InRoom(0))
+	lenRoom1 := len(tbl.InRoom(1))
+	if lenRoom0 != 2 {
+		t.Fatalf("room 0 got %d, expected 2", lenRoom0)
+	}
+	if lenRoom1 != 1 {
+		t.Fatalf("room 1 got %d, expected 1", lenRoom1)
+	}
+}
