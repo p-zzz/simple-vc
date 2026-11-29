@@ -76,6 +76,10 @@ std::string parse_case(const std::string& kind, const std::vector<std::uint8_t>&
         std::span<const std::uint8_t> rest;
         proto::Error err = proto::parse_header(bytes, h, rest);
         if (err != proto::Error::ok) return std::string("err ") + err_to_string(err);
+        std::array<std::uint8_t, 16> buf{};
+        std::size_t n = proto::put_header(buf, h);
+        CHECK(n == proto::header_len);
+        CHECK(std::equal(buf.begin(), buf.begin() + proto::header_len, bytes.begin()));
         return std::format("ok type={} id={} counter={} rest={}",
             static_cast<int>(h.type), h.id, h.counter, rest.size());
     }
