@@ -89,6 +89,10 @@ std::string parse_case(const std::string& kind, const std::vector<std::uint8_t>&
         proto::Ping p{};
         proto::Error err = proto::parse_ping(bytes, p);
         if (err != proto::Error::ok) return std::string("err ") + err_to_string(err);
+        std::array<std::uint8_t, 16> buf{};
+        std::size_t n = proto::write_ping(buf, p);
+        CHECK(n == proto::ping_len);
+        CHECK(std::vector<std::uint8_t>(buf.begin(), buf.begin() + n) == bytes);
         return std::format("ok token={} room={}", p.token, p.room);
     }
     if (kind == "pong") {
