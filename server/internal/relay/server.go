@@ -1,12 +1,17 @@
 package relay
 
 import (
-	"fmt"
 	"log"
 	"net"
 	"net/netip"
 	"time"
 	"voip-server/internal/proto"
+)
+
+const (
+	expireEvery   = 1 * time.Second
+	rosterEvery   = 5 * time.Second
+	clientTimeout = 10 * time.Second
 )
 
 type Inbound struct {
@@ -15,9 +20,10 @@ type Inbound struct {
 }
 
 type Server struct {
-	conn  *net.UDPConn
-	table *Table
-	in    chan Inbound
+	conn        *net.UDPConn
+	table       *Table
+	in          chan Inbound
+	rosterDirty bool
 }
 
 func NewServer(conn *net.UDPConn) *Server {
@@ -99,9 +105,28 @@ func (s *Server) readLoop() {
 }
 
 func (s *Server) loop() {
-	for msg := range s.in {
-		fmt.Println(len(msg.Data), "bytes from", msg.From)
-		s.handle(msg)
+	expire := time.NewTicker(expireEvery)
+	roster := time.NewTicker(rosterEvery)
+	defer expire.Stop()
+	defer roster.Stop()
+	for {
+		select {
+		case msg, ok := <-s.in:
+			if !ok {
+				return
+			}
+			s.handle(msg)
+		case <-expire.C:
+			expired := s.table.Expire(time.Now(), clientTimeout)
+			for _, c := range expired {
+				log.Printf("client %d (%s) timed out", c.ID, c.Name)
+			}
+			if len(expired) > 0 {
+				s.rosterDirty = true
+			}
+		case <-roster.C:
+			// TODO: broadcast roster
+		}
 	}
 }
 
