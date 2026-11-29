@@ -6,7 +6,6 @@
 #include <vector>
 #include <cstdint>
 #include <format>
-#include <set>
 
 #include "doctest.h"
 #include "proto/proto.hpp"
