@@ -19,6 +19,7 @@ const char* to_string(Error e) {
         case Error::bad_name:
             return "bad_name";
     }
+    return "?";
 }
 
 }
