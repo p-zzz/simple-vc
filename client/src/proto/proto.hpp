@@ -68,15 +68,15 @@ struct RosterEntry {
 [[nodiscard]] Error parse_header(std::span<const std::uint8_t> pkt,
                                 Header& out,
                                 std::span<const std::uint8_t>& rest);
-void put_header(std::span<std::uint8_t> dst, const Header& h);
+// put / write functions return number of bytes written
+std::size_t put_header(std::span<std::uint8_t> dst, const Header& h);
 
 [[nodiscard]] Error parse_voice(std::span<const std::uint8_t> payload, Voice& out);
 
 [[nodiscard]] Error parse_ping(std::span<const std::uint8_t> payload, Ping& out);
 [[nodiscard]] Error parse_pong(std::span<const std::uint8_t> payload, Pong& out);
 
-std::size_t append_ping(std::span<std::uint8_t> dst, const Ping& p);
-std::size_t append_pong(std::span<std::uint8_t> dst, const Pong& p);
+std::size_t write_ping(std::span<std::uint8_t> dst, const Ping& p);
 
 [[nodiscard]] Error parse_bye(std::span<const std::uint8_t> payload);
 

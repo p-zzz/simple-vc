@@ -18,11 +18,12 @@ namespace proto {
     return Error::ok;
 }
 
-void put_header(std::span<std::uint8_t> dst, const Header& h) {
+std::size_t put_header(std::span<std::uint8_t> dst, const Header& h) {
     assert(dst.size() >= header_len);
     dst[0] = static_cast<std::uint8_t>(h.type);
     put_u16(dst.subspan(1), h.id);
     put_u64(dst.subspan(3), h.counter);
+    return header_len;
 }
 
 }

@@ -19,11 +19,11 @@ Error parse_pong(std::span<const std::uint8_t> payload, Pong& out) {
     return Error::ok;
 }
 
-std::size_t append_ping(std::span<std::uint8_t> dst, const Ping& p) {
+std::size_t write_ping(std::span<std::uint8_t> dst, const Ping& p) {
     assert(dst.size() >= ping_len);
     put_u32(dst, p.token);
     dst[4] = p.room;
-    return dst.size();
+    return ping_len;
 }
 
 }
