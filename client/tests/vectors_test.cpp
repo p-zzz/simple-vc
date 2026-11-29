@@ -103,6 +103,18 @@ std::string parse_case(const std::string& kind, const std::vector<std::uint8_t>&
         if (err != proto::Error::ok) return std::string("err ") + err_to_string(err);
         return std::format("ok");
     }
+    if (kind == "roster") {
+        std::vector<proto::RosterEntry> r;
+        proto::Error err = proto::parse_roster(bytes, r);
+        if (err != proto::Error::ok) return std::string("err ") + err_to_string(err);
+        std::string joined;
+        for (std::size_t i = 0; i < r.size(); i++) {
+            if (i > 0) joined += "; ";
+            joined += std::format("id={} room={} name={}", r[i].id, r[i].room,
+                to_hex(std::vector<std::uint8_t>(r[i].name.begin(), r[i].name.end())));
+        }
+        return "ok [" + joined + "]";
+    }
     return "unknown kind "+ kind;
 }
 
@@ -111,14 +123,12 @@ void test_vectors() {
     REQUIRE(f.is_open());
     std::string line;
     int ran = 0;
-    const std::set<std::string> implemented = {"header", "voice", "ping", "pong", "bye"};
     while (std::getline(f, line)) {
         line = trim(line);
         if (line.empty() || line.starts_with('#')) continue;
         std::vector<std::string> fields = split(line, '|');
         REQUIRE(fields.size() == 4);
         INFO(fields[1]);
-        if (!implemented.contains(fields[0])) continue;
         CHECK(parse_case(fields[0], decode_hex(fields[2])) == fields[3]);
         ran++;
     }
@@ -151,4 +161,13 @@ TEST_CASE("to_hex_and_back") {
 
 TEST_CASE("test_vectors") {
     test_vectors();
+}
+
+TEST_CASE("is_valid_utf8") {
+    CHECK(proto::is_valid_utf8(decode_hex("41 C3 A9")));
+    CHECK(proto::is_valid_utf8(decode_hex("F0 9F 98 80")));
+    CHECK_FALSE(proto::is_valid_utf8(decode_hex("41 C0 80")));
+    CHECK_FALSE(proto::is_valid_utf8(decode_hex("ED A0 80")));
+    CHECK_FALSE(proto::is_valid_utf8(decode_hex("E2 82")));
+    CHECK(proto::is_valid_utf8(decode_hex("-")));
 }

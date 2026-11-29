@@ -2,6 +2,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string>
+#include <vector>
 
 namespace proto {
 
@@ -17,6 +19,9 @@ inline constexpr std::uint8_t flag_end        = 0x01;
 
 inline constexpr std::size_t ping_len         = 5;
 inline constexpr std::size_t pong_len         = 4;
+
+inline constexpr int max_roster_clients         = 32;
+inline constexpr std::size_t max_name_len       = 32;   // bytes
 
 enum class Error : std::uint8_t { ok, too_short, too_long, not_session, empty_frame, too_many, bad_name };
 const char* to_string(Error e);
@@ -54,6 +59,12 @@ struct Pong {
     std::uint32_t token;
 };
 
+struct RosterEntry {
+    std::uint16_t id;
+    std::uint8_t  room;
+    std::string   name;
+};
+
 [[nodiscard]] Error parse_header(std::span<const std::uint8_t> pkt,
                                 Header& out,
                                 std::span<const std::uint8_t>& rest);
@@ -68,5 +79,9 @@ std::size_t append_ping(std::span<std::uint8_t> dst, const Ping& p);
 std::size_t append_pong(std::span<std::uint8_t> dst, const Pong& p);
 
 [[nodiscard]] Error parse_bye(std::span<const std::uint8_t> payload);
+
+bool is_valid_utf8(std::span<const std::uint8_t> bytes);
+[[nodiscard]] Error parse_roster(std::span<const std::uint8_t> payload, std::vector<RosterEntry>& r);
+std::size_t append_roster(std::span<std::uint8_t> dst, const std::vector<RosterEntry>& r);
 
 }   // namespace proto
