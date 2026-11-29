@@ -26,10 +26,4 @@ std::size_t append_ping(std::span<std::uint8_t> dst, const Ping& p) {
     return dst.size();
 }
 
-std::size_t append_pong(std::span<std::uint8_t> dst, const Pong& p) {
-    assert(dst.size() >= pong_len);
-    put_u32(dst, p.token);
-    return dst.size();
-}
-
 }
