@@ -46,6 +46,7 @@ func AppendPing(dst []byte, p Ping) []byte {
 	dst = append(dst, p.Room)
 	return dst
 }
+
 func AppendPong(dst []byte, p Pong) []byte {
 	dst = binary.BigEndian.AppendUint32(dst, p.Token)
 	return dst
