@@ -6,9 +6,10 @@ import (
 )
 
 type Client struct {
-	Addr     netip.AddrPort
-	ID       uint16
-	Room     uint8
-	Name     string
-	lastSeen time.Time
+	Addr        netip.AddrPort
+	ID          uint16
+	Room        uint8
+	Name        string
+	lastSeen    time.Time
+	sendCounter uint64
 }

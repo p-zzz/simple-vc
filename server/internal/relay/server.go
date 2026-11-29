@@ -2,8 +2,10 @@ package relay
 
 import (
 	"fmt"
+	"log"
 	"net"
 	"net/netip"
+	"time"
 	"voip-server/internal/proto"
 )
 
@@ -20,6 +22,64 @@ type Server struct {
 
 func NewServer(conn *net.UDPConn) *Server {
 	return &Server{conn: conn, table: NewTable(), in: make(chan Inbound, 256)}
+}
+
+// TODO: real AEAD Open. Dummy: just strips the tag, authenticates nothing.
+func (s *Server) open(h proto.Header, data []byte) ([]byte, error) {
+	return data[:len(data)-proto.TagLen], nil
+}
+
+func (s *Server) send(c *Client, t proto.Type, payload []byte) {
+	h := proto.Header{
+		Type:    t,
+		ID:      0,
+		Counter: c.sendCounter,
+	}
+	c.sendCounter++
+	buf := make([]byte, proto.HeaderLen, proto.HeaderLen+len(payload)+proto.TagLen)
+	proto.PutHeader(buf, h)
+	buf = append(buf, payload...)
+
+	// TODO: real seal
+	buf = append(buf, make([]byte, proto.TagLen)...)
+	if len(buf) > proto.MaxDatagram {
+		log.Printf("err: too many bites (%d, max=%d)", len(buf), proto.MaxDatagram)
+		return
+	}
+	if _, err := s.conn.WriteToUDPAddrPort(buf, c.Addr); err != nil {
+		log.Printf("send to %s: %v", c.Addr, err)
+	}
+}
+
+func (s *Server) handle(msg Inbound) {
+	h, data, err := proto.ParseHeader(msg.Data)
+	if err != nil {
+		log.Printf("packet dropped from %s", msg.From)
+		return
+	}
+	switch h.Type {
+	//case proto.TypeVoice:
+	case proto.TypePing:
+		c, ok := s.table.Get(msg.From)
+		if !ok {
+			// TODO: remove for release
+			c, err = s.table.Add(msg.From, "unknown", 0)
+			if err != nil {
+				log.Printf("error adding client %s", msg.From)
+				return
+			}
+		}
+		s.table.Touch(c, time.Now())
+		data, _ = s.open(h, data)
+		ping, err := proto.ParsePing(data)
+		if err != nil {
+			log.Print("error parsing ping from %s: %v", msg.From, err)
+			return
+		}
+		c.Room = ping.Room
+		pong := proto.Pong{Token: ping.Token}
+		s.send(c, proto.TypePong, proto.AppendPong(nil, pong))
+	}
 }
 
 func (s *Server) readLoop() {
@@ -41,6 +101,7 @@ func (s *Server) readLoop() {
 func (s *Server) loop() {
 	for msg := range s.in {
 		fmt.Println(len(msg.Data), "bytes from", msg.From)
+		s.handle(msg)
 	}
 }
 
