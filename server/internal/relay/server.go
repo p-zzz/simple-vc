@@ -2,6 +2,7 @@ package relay
 
 import (
 	"cmp"
+	"errors"
 	"log"
 	"net"
 	"net/netip"
@@ -14,7 +15,7 @@ const (
 	expireEvery   = 1 * time.Second
 	rosterEvery   = 5 * time.Second
 	clientTimeout = 10 * time.Second
-	maxClients	  = proto.MaxRosterClients
+	maxClients    = proto.MaxRosterClients
 )
 
 type Inbound struct {
@@ -185,8 +186,11 @@ func (s *Server) readLoop() {
 		n, addr, err := s.conn.ReadFromUDPAddrPort(buf)
 		addr = netip.AddrPortFrom(addr.Addr().Unmap(), addr.Port())
 		if err != nil {
-			// TODO: distinguish ErrClosed from rest
-			return
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			log.Printf("read error: %v", err)
+			continue
 		}
 		pkt := make([]byte, n)
 		copy(pkt, buf[:n])
