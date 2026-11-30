@@ -1,9 +1,11 @@
 package relay
 
 import (
+	"cmp"
 	"log"
 	"net"
 	"net/netip"
+	"slices"
 	"time"
 	"voip-server/internal/proto"
 )
@@ -12,6 +14,7 @@ const (
 	expireEvery   = 1 * time.Second
 	rosterEvery   = 5 * time.Second
 	clientTimeout = 10 * time.Second
+	maxClients	  = proto.MaxRosterClients
 )
 
 type Inbound struct {
@@ -57,6 +60,35 @@ func (s *Server) send(c *Client, t proto.Type, payload []byte) {
 	}
 }
 
+func (s *Server) broadcastRoster() {
+	cc := s.table.All()
+	if len(cc) == 0 {
+		s.rosterDirty = false
+		return
+	}
+	slices.SortFunc(cc, func(a, b *Client) int {
+		return cmp.Compare(a.ID, b.ID)
+	})
+	entries := make([]proto.RosterEntry, 0, len(cc))
+	for _, c := range cc {
+		e := proto.RosterEntry{
+			ID:   c.ID,
+			Room: c.Room,
+			Name: c.Name,
+		}
+		entries = append(entries, e)
+	}
+	payload, err := proto.AppendRoster(nil, entries)
+	if err != nil {
+		log.Printf("error appending roster: %v", err)
+		return
+	}
+	for _, c := range cc {
+		s.send(c, proto.TypeRoster, payload)
+	}
+	s.rosterDirty = false
+}
+
 func (s *Server) handle(msg Inbound) {
 	h, data, err := proto.ParseHeader(msg.Data)
 	if err != nil {
@@ -67,24 +99,58 @@ func (s *Server) handle(msg Inbound) {
 	//case proto.TypeVoice:
 	case proto.TypePing:
 		c, ok := s.table.Get(msg.From)
+		data, err := s.open(h, data)
+		if err != nil {
+			log.Printf("error opening payload from %s: %v", msg.From, err)
+			return
+		}
+
+		ping, err := proto.ParsePing(data)
+		if err != nil {
+			log.Printf("error parsing ping from %s: %v", msg.From, err)
+			return
+		}
+
 		if !ok {
-			// TODO: remove for release
+			// TODO: remove for release, and replace with WELCOME policy later
+			if s.table.Len() >= maxClients {
+				log.Print("max client limit reached")
+				return
+			}
 			c, err = s.table.Add(msg.From, "unknown", 0)
 			if err != nil {
 				log.Printf("error adding client %s", msg.From)
 				return
 			}
+			s.rosterDirty = true
 		}
 		s.table.Touch(c, time.Now())
-		data, _ = s.open(h, data)
-		ping, err := proto.ParsePing(data)
-		if err != nil {
-			log.Print("error parsing ping from %s: %v", msg.From, err)
-			return
+
+		if c.Room != ping.Room {
+			c.Room = ping.Room
+			s.rosterDirty = true
 		}
-		c.Room = ping.Room
 		pong := proto.Pong{Token: ping.Token}
 		s.send(c, proto.TypePong, proto.AppendPong(nil, pong))
+
+	case proto.TypeBye:
+		c, ok := s.table.Get(msg.From)
+		if !ok {
+			return
+		}
+		data, err = s.open(h, data)
+		if err != nil {
+			log.Printf("error opening payload from %s: %v", msg.From, err)
+			return
+		}
+		err = proto.ParseBye(data)
+		if err != nil {
+			log.Printf("error parsing bye from %s: %v", msg.From, err)
+			return
+		}
+		s.table.Remove(msg.From)
+		s.rosterDirty = true
+		log.Printf("client %d (%s) said BYE", c.ID, c.Name)
 	}
 }
 
@@ -116,6 +182,7 @@ func (s *Server) loop() {
 				return
 			}
 			s.handle(msg)
+
 		case <-expire.C:
 			expired := s.table.Expire(time.Now(), clientTimeout)
 			for _, c := range expired {
@@ -125,7 +192,10 @@ func (s *Server) loop() {
 				s.rosterDirty = true
 			}
 		case <-roster.C:
-			// TODO: broadcast roster
+			s.broadcastRoster()
+		}
+		if s.rosterDirty {
+			s.broadcastRoster()
 		}
 	}
 }
