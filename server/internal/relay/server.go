@@ -38,10 +38,10 @@ func (s *Server) open(h proto.Header, data []byte) ([]byte, error) {
 	return data[:len(data)-proto.TagLen], nil
 }
 
-func (s *Server) send(c *Client, t proto.Type, payload []byte) {
+func (s *Server) send(c *Client, t proto.Type, speakerID uint16, payload []byte) {
 	h := proto.Header{
 		Type:    t,
-		ID:      0,
+		ID:      speakerID,
 		Counter: c.sendCounter,
 	}
 	c.sendCounter++
@@ -84,7 +84,7 @@ func (s *Server) broadcastRoster() {
 		return
 	}
 	for _, c := range cc {
-		s.send(c, proto.TypeRoster, payload)
+		s.send(c, proto.TypeRoster, 0, payload)
 	}
 	s.rosterDirty = false
 }
@@ -96,7 +96,31 @@ func (s *Server) handle(msg Inbound) {
 		return
 	}
 	switch h.Type {
-	//case proto.TypeVoice:
+	case proto.TypeVoice:
+		c, ok := s.table.Get(msg.From)
+		if !ok {
+			return
+		}
+		data, err = s.open(h, data)
+		if err != nil {
+			log.Printf("error opening payload from %s: %v", msg.From, err)
+			return
+		}
+
+		_, err = proto.ParseVoice(data)
+		if err != nil {
+			log.Printf("error parsing voice from %s: %v", msg.From, err)
+			return
+		}
+		s.table.Touch(c, time.Now())
+
+		for _, other := range s.table.InRoom(c.Room) {
+			if other == c {
+				continue
+			}
+			s.send(other, proto.TypeVoice, c.ID, data)
+		}
+
 	case proto.TypePing:
 		c, ok := s.table.Get(msg.From)
 		data, err := s.open(h, data)
@@ -131,7 +155,7 @@ func (s *Server) handle(msg Inbound) {
 			s.rosterDirty = true
 		}
 		pong := proto.Pong{Token: ping.Token}
-		s.send(c, proto.TypePong, proto.AppendPong(nil, pong))
+		s.send(c, proto.TypePong, 0, proto.AppendPong(nil, pong))
 
 	case proto.TypeBye:
 		c, ok := s.table.Get(msg.From)
