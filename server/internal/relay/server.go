@@ -2,6 +2,7 @@ package relay
 
 import (
 	"cmp"
+	"crypto/rand"
 	"errors"
 	"log"
 	"net"
@@ -28,15 +29,52 @@ type Server struct {
 	table       *Table
 	in          chan Inbound
 	rosterDirty bool
+	cookies     *CookieMaker
+	salt        [16]byte
 }
 
 func NewServer(conn *net.UDPConn) *Server {
-	return &Server{conn: conn, table: NewTable(), in: make(chan Inbound, 256)}
+	c, _ := NewCookieMaker()
+	s := [16]byte{}
+	rand.Read(s[:])
+	return &Server{conn: conn, table: NewTable(), in: make(chan Inbound, 256), rosterDirty: false, cookies: c, salt: s}
 }
 
 // TODO: real AEAD Open. Dummy: just strips the tag, authenticates nothing.
 func (s *Server) open(h proto.Header, data []byte) ([]byte, error) {
 	return data[:len(data)-proto.TagLen], nil
+}
+
+func (s *Server) sendRaw(addr netip.AddrPort, data []byte) {
+	_, err := s.conn.WriteToUDPAddrPort(data, addr)
+	if err != nil {
+		log.Println(err)
+	}
+}
+
+func (s *Server) handleHandshake(in Inbound) {
+	// FIX: you got it wrong, outer check belongs in handle
+	if in.Data[0] < 0x10 {
+		switch proto.Type(in.Data[0]) {
+		case proto.TypeHello:
+			v, err := proto.ParseHello(in.Data)
+			if err != nil {
+				return // drop silently
+			}
+			var out []byte
+			if v != 1 {
+				out = proto.AppendReject(nil, proto.BadVersion)
+			} else {
+				out, err = proto.AppendChallenge(nil, s.cookies.Make(in.From, time.Now()), s.salt)
+				if err != nil {
+					log.Printf("error appending challenge: %v", err)
+					return
+				}
+			}
+			s.sendRaw(in.From, out)
+			// Next: CONNECT
+		}
+	}
 }
 
 func (s *Server) send(c *Client, t proto.Type, speakerID uint16, payload []byte) {
@@ -91,6 +129,10 @@ func (s *Server) broadcastRoster() {
 }
 
 func (s *Server) handle(msg Inbound) {
+	if len(msg.Data) == 0 {
+		log.Printf("empty packet")
+		return
+	}
 	h, data, err := proto.ParseHeader(msg.Data)
 	if err != nil {
 		log.Printf("packet dropped from %s", msg.From)
