@@ -10,13 +10,17 @@ type Type uint8
 const (
 	TypeHello     Type = 0x01
 	TypeChallenge Type = 0x02
-	TypeWelcome   Type = 0x03
-	TypeReject    Type = 0x04
-	TypeVoice     Type = 0x10
-	TypePing      Type = 0x11
-	TypePong      Type = 0x12
-	TypeBye       Type = 0x13
-	TypeRoster    Type = 0x14
+	//	TypeWelcome   Type = 0x03		unused for now
+	TypeReject  Type = 0x04
+	TypeConnect Type = 0x05
+	TypeAccept  Type = 0x06
+	TypeFinish  Type = 0x07
+	TypeVoice   Type = 0x10
+	TypePing    Type = 0x11
+	TypePong    Type = 0x12
+	TypeBye     Type = 0x13
+	TypeRoster  Type = 0x14
+	TypeWelcome Type = 0x15
 )
 
 const (
