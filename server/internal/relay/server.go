@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/rand"
 	"errors"
@@ -10,6 +11,8 @@ import (
 	"slices"
 	"time"
 	"voip-server/internal/proto"
+
+	"github.com/flynn/noise"
 )
 
 const (
@@ -18,6 +21,9 @@ const (
 	clientTimeout = 10 * time.Second
 	maxClients    = proto.MaxRosterClients
 )
+
+// Dev phase, TODO: remove once key store is up n' running
+var suite = noise.NewCipherSuite(noise.DH25519, noise.CipherChaChaPoly, noise.HashBLAKE2b)
 
 type Inbound struct {
 	Data []byte
@@ -31,13 +37,19 @@ type Server struct {
 	rosterDirty bool
 	cookies     *CookieMaker
 	salt        [16]byte
+	static      noise.DHKey
+	pending     *pendingTable
 }
 
 func NewServer(conn *net.UDPConn) *Server {
 	c, _ := NewCookieMaker()
 	s := [16]byte{}
 	rand.Read(s[:])
-	return &Server{conn: conn, table: NewTable(), in: make(chan Inbound, 256), rosterDirty: false, cookies: c, salt: s}
+	key, err := noise.DH25519.GenerateKeypair(rand.Reader)
+	if err != nil {
+		log.Printf("generating server key: %v", err)
+	}
+	return &Server{conn: conn, table: NewTable(), in: make(chan Inbound, 256), rosterDirty: false, cookies: c, salt: s, static: key, pending: newPendingTable()}
 }
 
 // TODO: real AEAD Open. Dummy: just strips the tag, authenticates nothing.
@@ -46,33 +58,85 @@ func (s *Server) open(h proto.Header, data []byte) ([]byte, error) {
 }
 
 func (s *Server) sendRaw(addr netip.AddrPort, data []byte) {
+	//log.Printf("sending %d bytes to %v", len(data), addr)
+	if len(data) == 0 {
+		log.Printf("sendRaw: refusing to send an empty packet to %v", addr)
+		return
+	}
 	_, err := s.conn.WriteToUDPAddrPort(data, addr)
 	if err != nil {
 		log.Println(err)
 	}
 }
 
+func (s *Server) sendChallenge(addr netip.AddrPort) {
+	out, err := proto.AppendChallenge(nil, s.cookies.Make(addr, time.Now()), s.salt)
+	if err != nil {
+		log.Printf("error appending challenge: %v", err)
+		return
+	}
+	s.sendRaw(addr, out)
+}
+
 func (s *Server) handleHandshake(in Inbound) {
 	// FIX: you got it wrong, outer check belongs in handle
 	if in.Data[0] < 0x10 {
 		switch proto.Type(in.Data[0]) {
+		// HELLO
 		case proto.TypeHello:
 			v, err := proto.ParseHello(in.Data)
 			if err != nil {
 				return // drop silently
 			}
-			var out []byte
 			if v != 1 {
-				out = proto.AppendReject(nil, proto.BadVersion)
-			} else {
-				out, err = proto.AppendChallenge(nil, s.cookies.Make(in.From, time.Now()), s.salt)
-				if err != nil {
-					log.Printf("error appending challenge: %v", err)
-					return
-				}
+				s.sendRaw(in.From, proto.AppendReject(nil, proto.BadVersion))
+				return
 			}
-			s.sendRaw(in.From, out)
-			// Next: CONNECT
+			s.sendChallenge(in.From)
+			// CONNECT
+		case proto.TypeConnect:
+			cookie, msg1, err := proto.ParseConnect(in.Data)
+			if err != nil {
+				log.Printf("error ParseConnect: %v", err)
+				return
+			}
+			if !s.cookies.Check(cookie, in.From, time.Now()) {
+				s.sendChallenge(in.From)
+				return
+			}
+			ph, ok := s.pending.Get(in.From)
+			if ok && bytes.Equal(ph.msg1, msg1) {
+				s.sendRaw(in.From, ph.reply)
+				return
+			}
+			hs, err := noise.NewHandshakeState(noise.Config{
+				CipherSuite:   suite,
+				Pattern:       noise.HandshakeXX,
+				Initiator:     false,
+				StaticKeypair: s.static,
+				Prologue:      []byte("svc-voice-1"),
+			})
+			if err != nil {
+				log.Printf("error setting new handshake state: %v", err)
+				return
+			}
+			if _, _, _, err = hs.ReadMessage(nil, msg1); err != nil {
+				log.Printf("error reading msg1: %v", err)
+				return
+			}
+			msg2, _, _, err := hs.WriteMessage(nil, nil)
+			if err != nil {
+				log.Printf("error writing msg2: %v", err)
+				return
+			}
+			reply, err := proto.AppendAccept(nil, msg2)
+			if err != nil {
+				log.Printf("error building accept: %v", err)
+				return
+			}
+			s.pending.Put(in.From, &pendingHandshake{
+				hs: hs, msg1: bytes.Clone(msg1), reply: reply, created: time.Now()})
+			s.sendRaw(in.From, reply)
 		}
 	}
 }
@@ -133,9 +197,14 @@ func (s *Server) handle(msg Inbound) {
 		log.Printf("empty packet")
 		return
 	}
+	if msg.Data[0] < 0x10 {
+		s.handleHandshake(msg)
+		return
+	}
+
 	h, data, err := proto.ParseHeader(msg.Data)
 	if err != nil {
-		log.Printf("packet dropped from %s", msg.From)
+		log.Printf("packet dropped from %s, err: %v", msg.From, err)
 		return
 	}
 	switch h.Type {
