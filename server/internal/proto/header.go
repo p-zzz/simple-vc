@@ -59,8 +59,8 @@ func ParseHeader(pkt []byte) (Header, []byte, error) {
 	return h, pkt[HeaderLen:], nil
 }
 
-// Assumes caller gives at least 11 bytes
 func PutHeader(dst []byte, h Header) {
+	_ = dst[HeaderLen-1] // panic if dst too short
 	dst[0] = byte(h.Type)
 	binary.BigEndian.PutUint16(dst[1:3], h.ID)
 	binary.BigEndian.PutUint64(dst[3:11], h.Counter)
