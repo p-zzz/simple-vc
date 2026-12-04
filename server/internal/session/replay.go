@@ -1,5 +1,9 @@
 package session
 
+import "errors"
+
+var ErrReplay = errors.New("error replay")
+
 type ReplayWindow struct {
 	highest uint64
 	bitmap  uint64
