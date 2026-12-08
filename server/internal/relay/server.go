@@ -10,7 +10,10 @@ import (
 	"net/netip"
 	"slices"
 	"time"
+	"voip-server/internal/auth"
+	"voip-server/internal/config"
 	"voip-server/internal/proto"
+	"voip-server/internal/store"
 
 	"github.com/flynn/noise"
 )
@@ -39,17 +42,30 @@ type Server struct {
 	salt        [16]byte
 	static      noise.DHKey
 	pending     *pendingTable
+	cfg         config.Config
+	store       *store.Store
+	kpw         [32]byte
 }
 
-func NewServer(conn *net.UDPConn) *Server {
-	c, _ := NewCookieMaker()
-	s := [16]byte{}
-	rand.Read(s[:])
-	key, err := noise.DH25519.GenerateKeypair(rand.Reader)
+func NewServer(conn *net.UDPConn, cfg config.Config, st *store.Store, static noise.DHKey) (*Server, error) {
+	c, err := NewCookieMaker()
 	if err != nil {
-		log.Printf("generating server key: %v", err)
+		return nil, err
 	}
-	return &Server{conn: conn, table: NewTable(), in: make(chan Inbound, 256), rosterDirty: false, cookies: c, salt: s, static: key, pending: newPendingTable()}
+	var salt [16]byte
+	rand.Read(salt[:])
+	return &Server{
+		conn:    conn,
+		table:   NewTable(),
+		in:      make(chan Inbound, 256),
+		cookies: c,
+		salt:    salt,
+		static:  static,
+		pending: newPendingTable(),
+		cfg:     cfg,
+		store:   st,
+		kpw:     auth.DeriveKey(cfg.Password, salt),
+	}, nil
 }
 
 // TODO: real AEAD Open. Dummy: just strips the tag, authenticates nothing.
@@ -79,7 +95,6 @@ func (s *Server) sendChallenge(addr netip.AddrPort) {
 }
 
 func (s *Server) handleHandshake(in Inbound) {
-	// FIX: you got it wrong, outer check belongs in handle
 	if in.Data[0] < 0x10 {
 		switch proto.Type(in.Data[0]) {
 		// HELLO
@@ -129,6 +144,7 @@ func (s *Server) handleHandshake(in Inbound) {
 				log.Printf("error writing msg2: %v", err)
 				return
 			}
+			ph.h2 = bytes.Clone(hs.ChannelBinding())
 			reply, err := proto.AppendAccept(nil, msg2)
 			if err != nil {
 				log.Printf("error building accept: %v", err)
@@ -137,6 +153,9 @@ func (s *Server) handleHandshake(in Inbound) {
 			s.pending.Put(in.From, &pendingHandshake{
 				hs: hs, msg1: bytes.Clone(msg1), reply: reply, created: time.Now()})
 			s.sendRaw(in.From, reply)
+			//FINISH
+		case proto.TypeFinish:
+
 		}
 	}
 }
@@ -288,6 +307,50 @@ func (s *Server) handle(msg Inbound) {
 		s.rosterDirty = true
 		log.Printf("client %d (%s) said BYE", c.ID, c.Name)
 	}
+}
+
+func (s *Server) findByKey(key [32]byte) (*Client, bool) {
+	for _, c := range s.table.clients {
+		if c.key == key {
+			return c, true
+		}
+	}
+	return nil, false
+}
+
+func (s *Server) admit(key [32]byte, p proto.FinishPayload, h2 []byte) proto.Reason {
+	r, known := s.store.Lookup(key)
+
+	switch p.Mode {
+	case proto.ModeConnect:
+		if !known {
+			return proto.NotEnrolled
+		}
+	case proto.ModeEnroll:
+		if !known {
+			if !s.cfg.Enrollment {
+				return proto.EnrollmentClosed
+			}
+			// TODO: rate limit bad proofs
+			if !auth.Equal(auth.ClientProof(s.kpw, h2), p.Proof) {
+				return proto.BadPassword
+			}
+			if !store.ValidName(p.Name) || s.store.NameTaken(p.Name) {
+				return proto.BadName
+			}
+		}
+	default:
+		return proto.BadVersion
+	}
+
+	if known && r.Banned {
+		return proto.Banned
+	}
+	_, ok := s.findByKey(key)
+	if !ok && s.table.Len() >= s.cfg.MaxClients {
+		return proto.ServerFull
+	}
+	return proto.Accepted
 }
 
 func (s *Server) readLoop() {

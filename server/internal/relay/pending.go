@@ -10,7 +10,9 @@ import (
 type pendingHandshake struct {
 	hs      *noise.HandshakeState
 	msg1    []byte
-	reply   []byte
+	reply   []byte // ACCEPT
+	h2      []byte // handshake hash after msg2 for client proof
+	welcome []byte // non-nil means FINISH succeeded
 	created time.Time
 }
 

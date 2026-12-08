@@ -8,7 +8,9 @@ import (
 	"os/signal"
 	"syscall"
 
+	"voip-server/internal/config"
 	"voip-server/internal/relay"
+	"voip-server/internal/store"
 )
 
 func main() {
@@ -22,7 +24,12 @@ func main() {
 	defer conn.Close()
 	log.Printf("listening on %s", conn.LocalAddr())
 
-	s := relay.NewServer(conn)
+	// TODO: replace with real config
+	cfg, _ := config.Load("")
+	st, _ := store.Open(cfg.ClientsFile)
+	static, _ := store.LoadOrCreateKey(cfg.KeyFile)
+
+	s, _ := relay.NewServer(conn, cfg, st, static)
 	go func() {
 		<-ctx.Done()
 		log.Print("shutting down")
