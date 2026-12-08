@@ -13,6 +13,7 @@ import (
 	"voip-server/internal/auth"
 	"voip-server/internal/config"
 	"voip-server/internal/proto"
+	"voip-server/internal/session"
 	"voip-server/internal/store"
 
 	"github.com/flynn/noise"
@@ -74,7 +75,6 @@ func (s *Server) open(h proto.Header, data []byte) ([]byte, error) {
 }
 
 func (s *Server) sendRaw(addr netip.AddrPort, data []byte) {
-	//log.Printf("sending %d bytes to %v", len(data), addr)
 	if len(data) == 0 {
 		log.Printf("sendRaw: refusing to send an empty packet to %v", addr)
 		return
@@ -144,40 +144,143 @@ func (s *Server) handleHandshake(in Inbound) {
 				log.Printf("error writing msg2: %v", err)
 				return
 			}
-			ph.h2 = bytes.Clone(hs.ChannelBinding())
+			h2 := bytes.Clone(hs.ChannelBinding())
 			reply, err := proto.AppendAccept(nil, msg2)
 			if err != nil {
 				log.Printf("error building accept: %v", err)
 				return
 			}
 			s.pending.Put(in.From, &pendingHandshake{
-				hs: hs, msg1: bytes.Clone(msg1), reply: reply, created: time.Now()})
+				hs:      hs,
+				msg1:    msg1,
+				reply:   reply,
+				h2:      h2,
+				created: time.Now(),
+			})
+
 			s.sendRaw(in.From, reply)
 			//FINISH
 		case proto.TypeFinish:
-
+			s.handleFinish(in)
 		}
 	}
 }
 
-func (s *Server) send(c *Client, t proto.Type, speakerID uint16, payload []byte) {
-	h := proto.Header{
-		Type:    t,
-		ID:      speakerID,
-		Counter: c.sendCounter,
-	}
-	c.sendCounter++
-	buf := make([]byte, proto.HeaderLen, proto.HeaderLen+len(payload)+proto.TagLen)
-	proto.PutHeader(buf, h)
-	buf = append(buf, payload...)
+func (s *Server) reject(addr netip.AddrPort, r proto.Reason) {
+	s.pending.Remove(addr)
+	pkt := proto.AppendReject(nil, r)
+	s.sendRaw(addr, pkt)
+}
 
-	// TODO: real seal
-	buf = append(buf, make([]byte, proto.TagLen)...)
-	if len(buf) > proto.MaxDatagram {
-		log.Printf("err: too many bites (%d, max=%d)", len(buf), proto.MaxDatagram)
+func (s *Server) handleFinish(in Inbound) {
+	now := time.Now()
+	ph, ok := s.pending.Get(in.From)
+	if !ok {
 		return
 	}
-	if _, err := s.conn.WriteToUDPAddrPort(buf, c.Addr); err != nil {
+	if ph.welcome != nil {
+		s.sendRaw(in.From, ph.welcome)
+		return
+	}
+
+	msg3, err := proto.ParseFinish(in.Data)
+	if err != nil {
+		s.pending.Remove(in.From)
+		return
+	}
+	payload, cs1, cs2, err := ph.hs.ReadMessage(nil, msg3)
+	if err != nil {
+		s.pending.Remove(in.From)
+		return
+	}
+
+	h3 := bytes.Clone(ph.hs.ChannelBinding())
+	ps := ph.hs.PeerStatic()
+	len_ps := len(ps)
+	if len_ps != 32 {
+		log.Printf("error PeerStatic length got %d, expected 32", len_ps)
+		s.pending.Remove(in.From)
+		return
+	}
+	key := [32]byte(ps)
+
+	fp, err := proto.ParseFinishPayload(payload)
+	if err != nil {
+		s.reject(in.From, proto.TryAgain)
+		return
+	}
+
+	if r := s.admit(key, fp, ph.h2); r != proto.Accepted {
+		s.reject(in.From, r)
+		return
+	}
+
+	sess, err := session.New(cs2.UnsafeKey(), cs1.UnsafeKey())
+	if err != nil {
+		log.Printf("session: %v", err)
+		s.reject(in.From, proto.TryAgain)
+		return
+	}
+
+	if _, known := s.store.Lookup(key); !known { // mode 1, new key (admit checked the rest)
+		if err := s.store.Add(store.Record{Key: key, Name: fp.Name}); err != nil {
+			log.Printf("enroll %q: %v", fp.Name, err)
+			s.reject(in.From, proto.TryAgain)
+			return
+		}
+	}
+	rec, _ := s.store.Lookup(key)
+
+	// remove stale entries first
+	if old, ok := s.findByKey(key); ok {
+		s.table.Remove(old.Addr)
+	}
+	s.table.Remove(in.From)
+
+	c, err := s.table.Add(in.From, rec.Name, 0)
+	if err != nil {
+		s.reject(in.From, proto.ServerFull)
+		return
+	}
+	c.key = key
+	c.sess = sess
+
+	w := proto.Welcome{
+		ID:         c.ID,
+		MaxBitrate: uint32(s.cfg.MaxBitrate),
+		MaxClients: uint8(s.cfg.MaxClients),
+		Rooms:      uint8(s.cfg.Rooms),
+	}
+
+	if fp.Mode == proto.ModeEnroll {
+		w.HasProof = true
+		w.Proof = auth.ServerProof(s.kpw, h3)
+	}
+	pkt, err := sess.Seal(nil, proto.TypeWelcome, 0, proto.AppendWelcome(nil, w))
+	if err != nil {
+		log.Printf("seal: %v", err)
+		// Seal failure would leave a client with no WELCOME
+		s.table.Remove(in.From)
+		s.reject(in.From, proto.TryAgain)
+		return
+	}
+	ph.welcome = pkt
+	ph.created = now
+	s.sendRaw(in.From, pkt)
+}
+
+func (s *Server) send(c *Client, t proto.Type, speakerID uint16, payload []byte) {
+	pkt, err := c.sess.Seal(nil, t, speakerID, payload)
+	if err != nil { // counter exhausted: this session can't send any more
+		log.Printf("seal for client %d: %v", c.ID, err)
+		s.table.Remove(c.Addr)
+		return
+	}
+	if len(pkt) > proto.MaxDatagram {
+		log.Printf("err: too many bites (%d, max=%d)", len(pkt), proto.MaxDatagram)
+		return
+	}
+	if _, err := s.conn.WriteToUDPAddrPort(pkt, c.Addr); err != nil {
 		log.Printf("send to %s: %v", c.Addr, err)
 	}
 }
