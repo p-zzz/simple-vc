@@ -7,6 +7,7 @@ type Reason uint8
 var ErrNotReject = errors.New("not a reject type")
 
 const (
+	Accepted         Reason = 0x00
 	BadVersion       Reason = 0x01
 	ServerFull       Reason = 0x02
 	NotEnrolled      Reason = 0x03
