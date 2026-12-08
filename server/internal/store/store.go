@@ -9,6 +9,9 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
+	"voip-server/internal/proto"
 )
 
 var ErrIO = errors.New("error opening file")
@@ -132,6 +135,25 @@ func (s *Store) Lookup(key [32]byte) (Record, bool) {
 	return *elem, true
 }
 
+func ValidName(name string) bool {
+	nameLen := len(name)
+	if nameLen < 1 || nameLen > proto.MaxNameLen {
+		return false
+	}
+	if !utf8.ValidString(name) {
+		return false
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	if name != strings.TrimSpace(name) {
+		return false
+	}
+	return true
+}
+
 func (s *Store) NameTaken(name string) bool {
 	for _, r := range s.m {
 		if strings.EqualFold(r.Name, name) {
@@ -147,6 +169,9 @@ func (s *Store) Add(r Record) error {
 	}
 	if s.NameTaken(r.Name) {
 		return ErrNameTaken
+	}
+	if !ValidName(r.Name) {
+		return proto.ErrBadName
 	}
 	s.m[r.Key] = &r
 	if err := s.save(); err != nil {
