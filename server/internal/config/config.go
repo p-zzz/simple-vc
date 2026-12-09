@@ -41,8 +41,8 @@ func Load(path string) (Config, error) {
 		MaxClients:  32,
 		Rooms:       8,
 		MaxBitrate:  64000,
-		ClientsFile: "clients.txt", // TODO: haven't decided yet
-		KeyFile:     "server.key",  // TODO: same as above
+		ClientsFile: "/var/lib/voipd/clients.txt",
+		KeyFile:     "/var/lib/voipd/server.key",
 	}
 	f, err := os.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {

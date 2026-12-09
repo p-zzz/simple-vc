@@ -15,7 +15,7 @@ import (
 )
 
 func main() {
-	cfgPath := flag.String("config", "server.conf", "path to the config file")
+	cfgPath := flag.String("config", "/etc/voipd/server.conf", "path to the config file")
 	flag.Parse()
 
 	ch := make(chan os.Signal, 1)
@@ -29,7 +29,6 @@ func main() {
 		log.Fatalf("config %s: %v", *cfgPath, err)
 	}
 	log.Printf("config %s", *cfgPath)
-	// weak password warning
 	if len(cfg.Password) < 8 {
 		log.Printf("warning: the server password is short or empty")
 	}
