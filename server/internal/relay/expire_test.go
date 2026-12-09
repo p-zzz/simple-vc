@@ -6,7 +6,7 @@ import (
 )
 
 func newExpiryServer() *Server {
-	return &Server{table: NewTable(), pending: newPendingTable()}
+	return &Server{table: NewTable(), pending: newPendingTable(), limiter: newAttemptLimiter()}
 }
 
 func TestExpireRemovesOldEntriesOnly(t *testing.T) {

@@ -46,6 +46,7 @@ type Server struct {
 	salt        [16]byte
 	static      noise.DHKey
 	pending     *pendingTable
+	limiter     *attemptLimiter
 	cfg         config.Config
 	store       *store.Store
 	kpw         [32]byte
@@ -66,6 +67,7 @@ func NewServer(conn *net.UDPConn, cfg config.Config, st *store.Store, static noi
 		salt:    salt,
 		static:  static,
 		pending: newPendingTable(),
+		limiter: newAttemptLimiter(),
 		cfg:     cfg,
 		store:   st,
 		kpw:     auth.DeriveKey(cfg.Password, salt),
@@ -108,6 +110,9 @@ func (s *Server) handleHandshake(in Inbound) {
 			s.sendChallenge(in.From)
 			// CONNECT
 		case proto.TypeConnect:
+			if s.limiter.Blocked(in.From.Addr(), time.Now()) {
+				return
+			}
 			cookie, msg1, err := proto.ParseConnect(in.Data)
 			if err != nil {
 				log.Printf("error ParseConnect: %v", err)
@@ -187,6 +192,11 @@ func (s *Server) handleFinish(in Inbound) {
 		return
 	}
 
+	if s.limiter.Blocked(in.From.Addr(), now) {
+		s.pending.Remove(in.From)
+		return
+	}
+
 	msg3, err := proto.ParseFinish(in.Data)
 	if err != nil {
 		s.pending.Remove(in.From)
@@ -219,6 +229,9 @@ func (s *Server) handleFinish(in Inbound) {
 	}
 
 	if r := s.admit(key, fp, ph.h2); r != proto.Accepted {
+		if r == proto.BadPassword {
+			s.limiter.Fail(in.From.Addr(), now)
+		}
 		s.reject(in.From, r)
 		return
 	}
@@ -386,6 +399,7 @@ func (s *Server) expire(now time.Time) {
 		s.rosterDirty = true
 	}
 	s.pending.Expire(now, pendingTimeout)
+	s.limiter.Expire(now)
 }
 
 func (s *Server) readLoop() {
