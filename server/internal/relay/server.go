@@ -30,7 +30,7 @@ const (
 	maxClients      = proto.MaxRosterClients
 )
 
-// Dev phase, TODO: remove once key store is up n' running
+// the suite the protocol is defined with
 var suite = noise.NewCipherSuite(noise.DH25519, noise.CipherChaChaPoly, noise.HashBLAKE2b)
 
 type Inbound struct {
@@ -371,7 +371,6 @@ func (s *Server) admit(key [32]byte, p proto.FinishPayload, h2 []byte) proto.Rea
 			if !s.cfg.Enrollment {
 				return proto.EnrollmentClosed
 			}
-			// TODO: rate limit bad proofs
 			if !auth.Equal(auth.ClientProof(s.kpw, h2), p.Proof) {
 				return proto.BadPassword
 			}
