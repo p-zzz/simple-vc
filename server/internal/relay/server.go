@@ -20,10 +20,11 @@ import (
 )
 
 const (
-	expireEvery   = 1 * time.Second
-	rosterEvery   = 5 * time.Second
-	clientTimeout = 10 * time.Second
-	maxClients    = proto.MaxRosterClients
+	expireEvery    = 1 * time.Second
+	rosterEvery    = 5 * time.Second
+	clientTimeout  = 10 * time.Second
+	pendingTimeout = 10 * time.Second
+	maxClients     = proto.MaxRosterClients
 )
 
 // Dev phase, TODO: remove once key store is up n' running
@@ -368,6 +369,17 @@ func (s *Server) admit(key [32]byte, p proto.FinishPayload, h2 []byte) proto.Rea
 	return proto.Accepted
 }
 
+func (s *Server) expire(now time.Time) {
+	expired := s.table.Expire(now, clientTimeout)
+	for _, c := range expired {
+		log.Printf("client %d (%s) timed out", c.ID, c.Name)
+	}
+	if len(expired) > 0 {
+		s.rosterDirty = true
+	}
+	s.pending.Expire(now, pendingTimeout)
+}
+
 func (s *Server) readLoop() {
 	defer close(s.in)
 	buf := make([]byte, proto.MaxDatagram+1)
@@ -401,13 +413,7 @@ func (s *Server) loop() {
 			s.handle(msg)
 
 		case <-expire.C:
-			expired := s.table.Expire(time.Now(), clientTimeout)
-			for _, c := range expired {
-				log.Printf("client %d (%s) timed out", c.ID, c.Name)
-			}
-			if len(expired) > 0 {
-				s.rosterDirty = true
-			}
+			s.expire(time.Now())
 		case <-roster.C:
 			s.broadcastRoster()
 		}
