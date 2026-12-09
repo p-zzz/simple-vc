@@ -19,7 +19,7 @@ This is a draft. Anything marked **TBD** is not decided yet.
 | client | the voice app a person runs |
 | server | the relay everyone connects to |
 | room | a numbered group. Voice only goes to clients in the same room |
-| id | a u16 the server gives each connected client. `0` is never used |
+| id | a u16 the server gives each connected client. `0` is never given to a client: in a header it means the server |
 | link | the connection between the server and one client, one direction at a time |
 | counter | a u64 that goes up by one for every packet sent on a link, never repeated |
 | frame_seq | a u16 the speaker puts on each audio frame, so listeners can put frames in order |
@@ -28,22 +28,26 @@ This is a draft. Anything marked **TBD** is not decided yet.
 
 The first byte of every packet is the **type**.
 
-- Types **below 16** are *handshake* packets. They are not encrypted. They are used only to connect (section 7).
-- Types **16 and above** are *session* packets. They are always encrypted and authenticated. This includes pings and leaving.
+- Types **below 16** are *handshake* packets. They are used only to connect (section 7). HELLO, CHALLENGE and REJECT are plain. CONNECT, ACCEPT and FINISH carry Noise messages, which protect themselves.
+- Types **16 and above** are *session* packets. They are always encrypted and authenticated. This includes pings, leaving, and the WELCOME that ends the handshake.
 
 | Type | Name | Kind | Direction |
 |---|---|---|---|
 | 0x01 | HELLO | handshake | client to server |
 | 0x02 | CHALLENGE | handshake | server to client |
-| 0x03 | WELCOME | handshake | server to client |
+| 0x03 | reserved | | was WELCOME in an earlier draft, never reused |
 | 0x04 | REJECT | handshake | server to client |
+| 0x05 | CONNECT | handshake | client to server |
+| 0x06 | ACCEPT | handshake | server to client |
+| 0x07 | FINISH | handshake | client to server |
 | 0x10 | VOICE | session | both |
 | 0x11 | PING | session | client to server |
 | 0x12 | PONG | session | server to client |
 | 0x13 | BYE | session | client to server |
 | 0x14 | ROSTER | session | server to client |
+| 0x15 | WELCOME | session | server to client |
 
-Unknown types are dropped without a reply.
+Unknown types are dropped without a reply. So is a packet of a known type that may not travel in that direction, for example a PONG sent by a client.
 
 ## 4. Session packet layout
 
@@ -93,7 +97,7 @@ PING is the heartbeat and the way to say where you are. There is no separate "jo
 
 - The client sends PING every **2 seconds**, and immediately when it changes room.
 - On a valid PING the server records the client's room and the time, and answers with PONG.
-- If `room` is not a room the server has, the server keeps the old room.
+- If `room` is not a room the server has (rooms are numbered 0 to `rooms` minus 1, see WELCOME), the server keeps the old room and **still answers with PONG**. PONG is also how the client knows the server is there, so a bad room number must not silence it.
 
 ### PONG (0x12)
 
@@ -105,11 +109,11 @@ The client uses it to measure round-trip time and to know the server is still th
 
 ### BYE (0x13)
 
-Empty. The ciphertext is just the 16-byte tag. The server removes the client straight away. If BYE is lost, the timeout in section 8 removes the client anyway.
+Empty. The ciphertext is just the 16-byte tag. Like every session packet it is authenticated, so nobody else can remove a client by sending a BYE for it. The server removes the client straight away. If BYE is lost, the timeout in section 8 removes the client anyway.
 
 ### ROSTER (0x14)
 
-Who is connected. The server sends it to a client when something changes and also every **5 seconds**.
+Who is connected. The server sends it to **every connected client, whatever its room**, when something changes (a client joins, leaves, times out or changes room, so also right after a WELCOME) and also every **5 seconds**.
 
 | Field | Size | Meaning |
 |---|---|---|
@@ -122,9 +126,13 @@ Who is connected. The server sends it to a client when something changes and als
 
 Limits so it always fits in one packet: at most **32 clients** and names of at most 32 bytes.
 
+### WELCOME (0x15)
+
+Sent once, by the server, as the last step of the handshake. Its fields are in section 7.5.
+
 ## 6. Encryption
 
-Status: nonce format and key order confirmed against flynn/noise (Go). Still to check on the C++ side: reading the handshake hash and raw keys, and byte-identical output (see section 7, "To verify").
+Status: implemented and tested on the Go side (server). Nonce format and key order confirmed against flynn/noise. Still to check on the C++ side: reading the handshake hash and raw keys, and byte-identical output (see section 10).
 
 ### 6.1 Algorithm and keys
 
@@ -173,6 +181,7 @@ nonce = 00 00 00 00 | counter (u64, little-endian)
 3. Optional cheap check of the counter against the window, to drop obvious replays before decrypting.
 4. Decrypt with the header as associated data. Authentication failure: drop silently.
 5. Only now update the replay window, and then the client's address if it has changed (section 7.7).
+6. The type must be one a client may send (VOICE, PING or BYE). The server drops any other.
 
 ## 7. Connecting (handshake)
 
@@ -213,7 +222,7 @@ A client that is already enrolled uses the same flow with `mode = 0` and no pass
 
 ### 7.5 Packet layouts
 
-Handshake packets (types below 16) are single datagrams. All numbers are big-endian. Parse errors of any handshake packet are dropped silently, with no reply.
+Handshake packets (types below 16) are single datagrams. All numbers are big-endian. Parse errors of any handshake packet are dropped silently, with no reply. (The one exception is a FINISH whose Noise message decrypts but whose payload cannot be read: see 7.7.)
 
 **HELLO (0x01), client to server**
 
@@ -293,9 +302,9 @@ Payload of Noise message 3, before it is encrypted:
 | 0x04 | banned | |
 | 0x05 | enrollment_closed | |
 | 0x06 | bad_password | |
-| 0x07 | bad_name | invalid, or already taken |
+| 0x07 | bad_name | invalid (empty, longer than 32 bytes, not UTF-8, a control character, or a space at either end) or already taken (compared ignoring upper and lower case) |
 | 0x08 | too_many_attempts | rate limit, try later |
-| 0x09 | try_again | the server lost this handshake. Start again from HELLO |
+| 0x09 | try_again | the server lost this handshake, or could not read the client's FINISH. Start again from HELLO |
 
 REJECT is not authenticated, so anyone who can forge the server's address can send one. It can only stop a connection attempt, never anything after WELCOME.
 
@@ -316,11 +325,14 @@ Using the handshake hash ties each proof to this one handshake, so a proof canno
 
 On **CONNECT** (cookie valid): runs Noise message 1, answers with ACCEPT, and keeps the state for **10 seconds**. At most 128 handshakes at once, and at most 4 per source IP. The server saves its last reply, so if the client repeats a message it gets the same reply again.
 
-On **FINISH**: a FINISH shorter than 67 bytes (type 1 + client key 48 + smallest payload 2 + tag 16) is dropped. Otherwise the server runs Noise message 3, which gives the client's long-term public key. Then:
+On **FINISH**: a FINISH shorter than 67 bytes (type 1 + client key 48 + smallest payload 2 + tag 16) is dropped. Otherwise the server runs Noise message 3, which gives the client's long-term public key. All checks are made before anything is changed, so a client that is rejected is never added to the list. In this order:
 
+- If Noise message 3 does not decrypt, the packet is dropped silently and the handshake in progress is deleted (the client starts again from HELLO). If it decrypts but the payload cannot be read, the server answers REJECT(bad_name) for a bad name and REJECT(try_again) for anything else (wrong length, unknown mode).
 - `mode = 0`: the key must be on the list. Not found is REJECT(not_enrolled). Banned is REJECT(banned).
-- `mode = 1`: enrollment must be on (else REJECT(enrollment_closed)). The proof must match (compare in constant time, else REJECT(bad_password)). The name must be valid UTF-8, 1 to 32 bytes, and not already in use (else REJECT(bad_name)). Then the key and name are added to the list.
-- Then: if the server is full, REJECT(server_full). If the same key is already connected, the **old session is dropped and replaced** (the friend reconnected from a new network). Otherwise the server picks the smallest free id, makes the session keys and sends WELCOME.
+- `mode = 1` and the key is **not** on the list: enrollment must be on (else REJECT(enrollment_closed)). The proof must match (compare in constant time, else REJECT(bad_password)). The name must be valid (1 to 32 bytes of UTF-8, no control characters, no space at either end) and not used by anyone else, ignoring upper and lower case (else REJECT(bad_name)). Only then are the key and name added to the list.
+- `mode = 1` and the key is **already** on the list: treated as a normal connect. Banned is REJECT(banned). Otherwise the name and proof in the message are not checked and the list does not change, so it still works when enrollment has been closed since. The WELCOME still carries the server proof, because the client sent a password proof and is waiting for the server's.
+- Then: if the server is full, REJECT(server_full). A key that is already connected does not count against the limit, because its old session is about to be replaced.
+- If the same key is already connected, the **old session is dropped and replaced** (the friend reconnected from a new network). The server picks the smallest free id, makes the session keys and sends WELCOME, and the roster changes, so every client gets a new ROSTER.
 
 After sending WELCOME, the server keeps the finished handshake for **10 more seconds**, only to answer a repeated FINISH (the client did not get the WELCOME) with **the same WELCOME bytes** again. It does not build a new packet: same bytes, same counter 0, so no nonce is ever used for two different messages.
 
@@ -347,21 +359,7 @@ Does not protect against:
 
 - **A weak password.** Someone pretending to be the server during a friend's first connect can try password guesses offline against the client's proof. Argon2id makes each guess expensive, but a short password still falls. This is why enrollment can be switched off.
 - **Banning by key only.** A banned person who still knows the password can enroll again with a new key while enrollment is open. To keep someone out, change the password or close enrollment.
-- The server reading audio (it is not end-to-end encrypted), traffic timing and sizes, and malware on a friend's PC.
-
-## Changes needed in the other sections
-
-- **Section 3 table.** Types become: `0x01 HELLO`, `0x02 CHALLENGE`, `0x03` reserved (was WELCOME), `0x04 REJECT`, `0x05 CONNECT`, `0x06 ACCEPT`, `0x07 FINISH`, and a new session type `0x15 WELCOME` (server to client). The sentence "handshake packets are not encrypted" becomes "handshake packets carry Noise messages, which protect themselves".
-- **Section 6.** Rewritten (separate text): keys from `Split`, nonce = 4 zero bytes plus the counter little-endian, header as associated data, one counter per key, replay window, order of checks.
-- **Section 10.** The handshake layouts, the minimum HELLO size (128) and the REJECT reason codes are now decided. Open items are below.
-- **Code.** `Type` enums on both sides need the new values. WELCOME moves to 0x15.
-
-## To verify before freezing (the "VERIFY" items)
-
-1. ~~Nonce byte order.~~ **Settled in Go**: flynn/noise uses 4 zero bytes plus the counter little-endian, and `UnsafeKey()` gives the raw key, so we run ChaCha20-Poly1305 ourselves with that nonce. Still to check on the C++ side: that its library gives the raw keys out of `Split` as well.
-2. Go gives us the **handshake hash** at the two points used in 7.6 and the peer's long-term key. The C++ library must do the same.
-3. The Go library (flynn/noise) has a predefined XX pattern. Check that the C++ side (noise-c, or libsodium plus our own Noise code) produces identical bytes. Test both against the **official Noise test vectors**, and then add our own vectors for the proofs, the cookie and each packet in 7.5.
-4. The Argon2id parameters (t = 2, m = 64 MiB) are a first guess. Measure on a slow client PC.
+- The server reading audio (it is not end-to-end encrypted), traffic timing and sizes, and malware on a client's PC.
 
 ## 8. Timing and limits
 
@@ -374,6 +372,13 @@ Does not protect against:
 | largest datagram | 1200 bytes |
 | replay window | 64 packets |
 | largest roster | 32 clients, names up to 32 bytes |
+| smallest HELLO | 128 bytes |
+| cookie valid for | 30 s |
+| server keeps a handshake in progress for | 10 s |
+| server keeps a finished handshake (to repeat its WELCOME) for | 10 s |
+| client resends HELLO, CONNECT or FINISH after no reply for | 1 s, up to 5 times |
+| handshakes in progress | at most 128, at most 4 per source IP |
+| failed password proofs | about 5 per source IP per minute |
 
 A well-behaved client sends no more than about 50 VOICE packets per second. Clients that send far more can be rate-limited by the server.
 
@@ -394,9 +399,8 @@ Inside the ciphertext, frame_seq 7, no flags, then the Opus bytes:
 00 07   00   <opus frame>
 ```
 
-## 10. Not decided yet
+## 10. Still open
 
-- The handshake byte layouts and how keys are agreed.
-- Encryption algorithm. It must be an algorithm both libsodium (client) and Go's `x/crypto` (server) provide.
-- The minimum HELLO size.
-- The REJECT reason codes.
+- **The C++ side of the crypto.** The client's Noise library must give out the handshake hash (after messages 2 and 3), the peer's long-term key and the raw keys from `Split`, and must produce byte-identical messages to the Go side. Needs to be tested against the official Noise test vectors first, then against own vectors for the proofs, the cookie and each packet in section 7.5.
+- **The Argon2id cost.** t = 2, m = 64 MiB, p = 1 is a first guess and is a constant of protocol version 1. To be measured on a slow client PC before freezing.
+- **Rate limiting of VOICE.** The how is not decided yet.
