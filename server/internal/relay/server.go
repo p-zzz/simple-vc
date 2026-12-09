@@ -201,7 +201,11 @@ func (s *Server) handleFinish(in Inbound) {
 
 	fp, err := proto.ParseFinishPayload(payload)
 	if err != nil {
-		s.reject(in.From, proto.TryAgain)
+		if errors.Is(err, proto.ErrBadName) {
+			s.reject(in.From, proto.BadName)
+		} else {
+			s.reject(in.From, proto.TryAgain)
+		}
 		return
 	}
 
@@ -217,7 +221,7 @@ func (s *Server) handleFinish(in Inbound) {
 		return
 	}
 
-	if _, known := s.store.Lookup(key); !known { // mode 1, new key (admit checked the rest)
+	if _, known := s.store.Lookup(key); !known {
 		if err := s.store.Add(store.Record{Key: key, Name: fp.Name}); err != nil {
 			log.Printf("enroll %q: %v", fp.Name, err)
 			s.reject(in.From, proto.TryAgain)
@@ -226,7 +230,7 @@ func (s *Server) handleFinish(in Inbound) {
 	}
 	rec, _ := s.store.Lookup(key)
 
-	// remove stale entries first
+	// remove stale entries
 	if old, ok := s.findByKey(key); ok {
 		s.table.Remove(old.Addr)
 	}
@@ -255,7 +259,6 @@ func (s *Server) handleFinish(in Inbound) {
 	pkt, err := sess.Seal(nil, proto.TypeWelcome, 0, proto.AppendWelcome(nil, w))
 	if err != nil {
 		log.Printf("seal: %v", err)
-		// Seal failure would leave a client with no WELCOME
 		s.table.Remove(in.From)
 		s.reject(in.From, proto.TryAgain)
 		return
@@ -267,7 +270,7 @@ func (s *Server) handleFinish(in Inbound) {
 
 func (s *Server) send(c *Client, t proto.Type, speakerID uint16, payload []byte) {
 	pkt, err := c.sess.Seal(nil, t, speakerID, payload)
-	if err != nil { // counter exhausted: this session can't send any more
+	if err != nil { // counter exhausted
 		log.Printf("seal for client %d: %v", c.ID, err)
 		s.table.Remove(c.Addr)
 		return
