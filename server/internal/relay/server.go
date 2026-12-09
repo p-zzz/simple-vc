@@ -50,6 +50,7 @@ type Server struct {
 	cfg         config.Config
 	store       *store.Store
 	kpw         [32]byte
+	reload      chan struct{}
 }
 
 func NewServer(conn *net.UDPConn, cfg config.Config, st *store.Store, static noise.DHKey) (*Server, error) {
@@ -71,6 +72,7 @@ func NewServer(conn *net.UDPConn, cfg config.Config, st *store.Store, static noi
 		cfg:     cfg,
 		store:   st,
 		kpw:     auth.DeriveKey(cfg.Password, salt),
+		reload:  make(chan struct{}, 1),
 	}, nil
 }
 
@@ -402,6 +404,38 @@ func (s *Server) expire(now time.Time) {
 	s.limiter.Expire(now)
 }
 
+func (s *Server) RequestReload() {
+	select {
+	case s.reload <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Server) reloadClients() {
+	if err := s.store.Reload(); err != nil {
+		log.Printf("reload clients: %v (keeping the old list)", err)
+		return
+	}
+	for _, c := range s.table.All() {
+		r, known := s.store.Lookup(c.key)
+		if !known || r.Banned {
+			why := "removed from the list"
+			if known {
+				why = "banned"
+			}
+			log.Printf("client %d (%s) %s: dropped", c.ID, c.Name, why)
+			s.table.Remove(c.Addr)
+			s.rosterDirty = true
+			continue
+		}
+		if r.Name != c.Name {
+			c.Name = r.Name
+			s.rosterDirty = true
+		}
+	}
+	log.Print("clients reloaded")
+}
+
 func (s *Server) readLoop() {
 	defer close(s.in)
 	buf := make([]byte, proto.MaxDatagram+1)
@@ -438,6 +472,8 @@ func (s *Server) loop() {
 			s.expire(time.Now())
 		case <-roster.C:
 			s.broadcastRoster()
+		case <-s.reload:
+			s.reloadClients()
 		}
 		if s.rosterDirty {
 			s.broadcastRoster()

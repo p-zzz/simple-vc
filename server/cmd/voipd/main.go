@@ -18,8 +18,11 @@ func main() {
 	cfgPath := flag.String("config", "server.conf", "path to the config file")
 	flag.Parse()
 
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, syscall.SIGHUP)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	defer signal.Stop(ch)
 
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
@@ -61,6 +64,11 @@ func main() {
 		<-ctx.Done()
 		log.Print("shutting down")
 		conn.Close()
+	}()
+	go func() {
+		for range ch {
+			s.RequestReload()
+		}
 	}()
 	s.Run()
 }
