@@ -42,9 +42,26 @@ func (t *Table) Add(addr netip.AddrPort, name string, room uint8) (*Client, erro
 	return nil, ErrIDsFull
 }
 
+// Re-files c under a new address.
+func (t *Table) Move(c *Client, to netip.AddrPort) {
+	delete(t.clients, c.Addr)
+	delete(t.clients, to) // in case a stale entry was using this address
+	c.Addr = to
+	t.clients[to] = c
+}
+
 func (t *Table) Get(addr netip.AddrPort) (*Client, bool) {
 	c, ok := t.clients[addr]
 	return c, ok
+}
+
+func (t *Table) GetByID(id uint16) (*Client, bool) {
+	for _, c := range t.clients {
+		if id == c.ID {
+			return c, true
+		}
+	}
+	return &Client{}, false
 }
 
 func (t *Table) Remove(addr netip.AddrPort) {

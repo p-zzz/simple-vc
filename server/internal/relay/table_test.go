@@ -96,3 +96,87 @@ func TestInRoom(t *testing.T) {
 		t.Fatalf("room 1 got %d, expected 1", lenRoom1)
 	}
 }
+
+func ap(s string) netip.AddrPort { return netip.MustParseAddrPort(s) }
+
+func TestTableMove(t *testing.T) {
+	tbl := NewTable()
+	a, err := tbl.Add(ap("127.0.0.1:1001"), "alice", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := tbl.Add(ap("127.0.0.1:1002"), "bob", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.key[0] = 0x42
+	oldID := b.ID
+
+	newAddr := ap("127.0.0.1:2002")
+	tbl.Move(b, newAddr)
+
+	if _, ok := tbl.Get(ap("127.0.0.1:1002")); ok {
+		t.Error("the old address still finds a client")
+	}
+	got, ok := tbl.Get(newAddr)
+	if !ok || got != b {
+		t.Fatal("the new address does not find the same *Client")
+	}
+	if b.Addr != newAddr {
+		t.Errorf("c.Addr = %v, want %v", b.Addr, newAddr)
+	}
+	if b.ID != oldID || b.Name != "bob" || b.Room != 2 || b.key[0] != 0x42 {
+		t.Error("Move changed something other than the address")
+	}
+	if tbl.Len() != 2 {
+		t.Errorf("Len = %d, want 2", tbl.Len())
+	}
+	if byID, ok := tbl.GetByID(oldID); !ok || byID != b {
+		t.Error("GetByID no longer finds the moved client")
+	}
+	if got, ok := tbl.Get(ap("127.0.0.1:1001")); !ok || got != a {
+		t.Error("an unrelated client was disturbed")
+	}
+}
+
+func TestTableMoveOntoStaleEntry(t *testing.T) {
+	tbl := NewTable()
+	x, _ := tbl.Add(ap("127.0.0.1:1001"), "x", 0)
+	y, _ := tbl.Add(ap("127.0.0.1:1002"), "y", 0)
+	yID := y.ID
+
+	tbl.Move(x, ap("127.0.0.1:1002")) // x now owns y's old address
+
+	if tbl.Len() != 1 {
+		t.Errorf("Len = %d, want 1", tbl.Len())
+	}
+	if got, ok := tbl.Get(ap("127.0.0.1:1002")); !ok || got != x {
+		t.Error("the address does not belong to the moved client")
+	}
+	if _, ok := tbl.GetByID(yID); ok {
+		t.Error("the stale client is still reachable by id")
+	}
+}
+
+func TestTableMoveToSameAddress(t *testing.T) {
+	tbl := NewTable()
+	c, _ := tbl.Add(ap("127.0.0.1:1001"), "c", 0)
+	tbl.Move(c, c.Addr)
+	if got, ok := tbl.Get(ap("127.0.0.1:1001")); !ok || got != c || tbl.Len() != 1 {
+		t.Error("moving a client onto its own address lost it")
+	}
+}
+
+func TestTableGetByID(t *testing.T) {
+	tbl := NewTable()
+	c, _ := tbl.Add(ap("127.0.0.1:1001"), "c", 0)
+	if got, ok := tbl.GetByID(c.ID); !ok || got != c {
+		t.Error("GetByID did not find an existing client")
+	}
+	if _, ok := tbl.GetByID(c.ID + 1); ok {
+		t.Error("GetByID found a client that does not exist")
+	}
+	if _, ok := tbl.GetByID(0); ok {
+		t.Error("id 0 is the server and must never match a client")
+	}
+}
