@@ -3,6 +3,7 @@ package relay
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"crypto/rand"
 	"errors"
 	"log"
@@ -436,7 +437,7 @@ func (s *Server) reloadClients() {
 	log.Print("clients reloaded")
 }
 
-func (s *Server) readLoop() {
+func (s *Server) readLoop(ctx context.Context) {
 	defer close(s.in)
 	buf := make([]byte, proto.MaxDatagram+1)
 	for {
@@ -451,11 +452,15 @@ func (s *Server) readLoop() {
 		}
 		pkt := make([]byte, n)
 		copy(pkt, buf[:n])
-		s.in <- Inbound{Data: pkt, From: addr}
+		select {
+		case s.in <- Inbound{Data: pkt, From: addr}:
+		case <-ctx.Done():
+			return
+		}
 	}
 }
 
-func (s *Server) loop() {
+func (s *Server) loop(ctx context.Context) {
 	expire := time.NewTicker(expireEvery)
 	roster := time.NewTicker(rosterEvery)
 	defer expire.Stop()
@@ -474,6 +479,8 @@ func (s *Server) loop() {
 			s.broadcastRoster()
 		case <-s.reload:
 			s.reloadClients()
+		case <-ctx.Done():
+			return
 		}
 		if s.rosterDirty {
 			s.broadcastRoster()
@@ -481,7 +488,16 @@ func (s *Server) loop() {
 	}
 }
 
-func (s *Server) Run() {
-	go s.readLoop()
-	s.loop()
+func (s *Server) Run(ctx context.Context) {
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		s.readLoop(ctx)
+	}()
+	go func() {
+		<-ctx.Done()
+		s.conn.Close()
+	}()
+	s.loop(ctx)
+	<-readDone
 }

@@ -61,14 +61,10 @@ func main() {
 	}
 
 	go func() {
-		<-ctx.Done()
-		log.Print("shutting down")
-		conn.Close()
-	}()
-	go func() {
 		for range ch {
 			s.RequestReload()
 		}
 	}()
-	s.Run()
+	s.Run(ctx)
+	log.Print("shutting down")
 }

@@ -419,6 +419,18 @@ func main() {
 	o = f.finish(modeEnroll, "bad\nname", proofOf(kpwF, "client", f.h2))
 	expectReject("name with a newline gets REJECT bad_name", o.reply, 7)
 
+	fmt.Println("== enroll with a name that cannot be accepted")
+	for _, tc := range []struct{ label, name string }{
+		{"an empty name", ""},
+		{"a name that is not UTF-8", "\xff\xfe"},
+	} {
+		x := begin(*addr, newKey())
+		defer x.conn.Close()
+		kx := deriveKpw(*password, x.salt)
+		o = x.finish(modeEnroll, tc.name, proofOf(kx, "client", x.h2))
+		expectReject(tc.label+" gets REJECT bad_name", o.reply, 7)
+	}
+
 	fmt.Println("== FINISH that should be dropped silently")
 	g := begin(*addr, newKey())
 	defer g.conn.Close()
