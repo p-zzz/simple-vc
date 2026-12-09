@@ -45,6 +45,27 @@ func (p *pendingTable) Expire(now time.Time, maxAge time.Duration) {
 	}
 }
 
+// Returns how many pending handshakes come from the same IP as addr.
+func (p *pendingTable) CountIP(addr netip.AddrPort) int {
+	ip := addr.Addr().Unmap()
+	n := 0
+	for key := range p.m {
+		if key.Addr().Unmap() == ip {
+			n++
+		}
+	}
+	return n
+}
+
+// Reports whether a CONNECT from addr must be refused because
+// the pending table is at one of its limits.
+func (p *pendingTable) Full(addr netip.AddrPort) bool {
+	if _, replacing := p.m[addr]; replacing {
+		return false
+	}
+	return len(p.m) >= maxPending || p.CountIP(addr) >= maxPendingPerIP
+}
+
 func (p *pendingTable) Len() int {
 	return len(p.m)
 }

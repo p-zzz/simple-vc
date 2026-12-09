@@ -20,11 +20,13 @@ import (
 )
 
 const (
-	expireEvery    = 1 * time.Second
-	rosterEvery    = 5 * time.Second
-	clientTimeout  = 10 * time.Second
-	pendingTimeout = 10 * time.Second
-	maxClients     = proto.MaxRosterClients
+	expireEvery     = 1 * time.Second
+	rosterEvery     = 5 * time.Second
+	clientTimeout   = 10 * time.Second
+	pendingTimeout  = 10 * time.Second
+	maxPending      = 128
+	maxPendingPerIP = 4
+	maxClients      = proto.MaxRosterClients
 )
 
 // Dev phase, TODO: remove once key store is up n' running
@@ -120,6 +122,11 @@ func (s *Server) handleHandshake(in Inbound) {
 				s.sendRaw(in.From, ph.reply)
 				return
 			}
+
+			if s.pending.Full(in.From) {
+				return
+			}
+
 			hs, err := noise.NewHandshakeState(noise.Config{
 				CipherSuite:   suite,
 				Pattern:       noise.HandshakeXX,
@@ -146,6 +153,7 @@ func (s *Server) handleHandshake(in Inbound) {
 				log.Printf("error building accept: %v", err)
 				return
 			}
+
 			s.pending.Put(in.From, &pendingHandshake{
 				hs:      hs,
 				msg1:    msg1,
