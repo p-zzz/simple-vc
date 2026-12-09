@@ -69,11 +69,6 @@ func NewServer(conn *net.UDPConn, cfg config.Config, st *store.Store, static noi
 	}, nil
 }
 
-// TODO: real AEAD Open. Dummy: just strips the tag, authenticates nothing.
-func (s *Server) open(h proto.Header, data []byte) ([]byte, error) {
-	return data[:len(data)-proto.TagLen], nil
-}
-
 func (s *Server) sendRaw(addr netip.AddrPort, data []byte) {
 	if len(data) == 0 {
 		log.Printf("sendRaw: refusing to send an empty packet to %v", addr)
@@ -242,6 +237,7 @@ func (s *Server) handleFinish(in Inbound) {
 		s.reject(in.From, proto.ServerFull)
 		return
 	}
+	s.rosterDirty = true
 	c.key = key
 	c.sess = sess
 
@@ -314,102 +310,15 @@ func (s *Server) broadcastRoster() {
 	s.rosterDirty = false
 }
 
-func (s *Server) handle(msg Inbound) {
-	if len(msg.Data) == 0 {
-		log.Printf("empty packet")
+func (s *Server) handle(in Inbound) {
+	if len(in.Data) == 0 {
 		return
 	}
-	if msg.Data[0] < 0x10 {
-		s.handleHandshake(msg)
+	if in.Data[0] < 0x10 {
+		s.handleHandshake(in)
 		return
 	}
-
-	h, data, err := proto.ParseHeader(msg.Data)
-	if err != nil {
-		log.Printf("packet dropped from %s, err: %v", msg.From, err)
-		return
-	}
-	switch h.Type {
-	case proto.TypeVoice:
-		c, ok := s.table.Get(msg.From)
-		if !ok {
-			return
-		}
-		data, err = s.open(h, data)
-		if err != nil {
-			log.Printf("error opening payload from %s: %v", msg.From, err)
-			return
-		}
-
-		_, err = proto.ParseVoice(data)
-		if err != nil {
-			log.Printf("error parsing voice from %s: %v", msg.From, err)
-			return
-		}
-		s.table.Touch(c, time.Now())
-
-		for _, other := range s.table.InRoom(c.Room) {
-			if other == c {
-				continue
-			}
-			s.send(other, proto.TypeVoice, c.ID, data)
-		}
-
-	case proto.TypePing:
-		c, ok := s.table.Get(msg.From)
-		data, err := s.open(h, data)
-		if err != nil {
-			log.Printf("error opening payload from %s: %v", msg.From, err)
-			return
-		}
-
-		ping, err := proto.ParsePing(data)
-		if err != nil {
-			log.Printf("error parsing ping from %s: %v", msg.From, err)
-			return
-		}
-
-		if !ok {
-			// TODO: remove for release, and replace with WELCOME policy later
-			if s.table.Len() >= maxClients {
-				log.Print("max client limit reached")
-				return
-			}
-			c, err = s.table.Add(msg.From, "unknown", 0)
-			if err != nil {
-				log.Printf("error adding client %s", msg.From)
-				return
-			}
-			s.rosterDirty = true
-		}
-		s.table.Touch(c, time.Now())
-
-		if c.Room != ping.Room {
-			c.Room = ping.Room
-			s.rosterDirty = true
-		}
-		pong := proto.Pong{Token: ping.Token}
-		s.send(c, proto.TypePong, 0, proto.AppendPong(nil, pong))
-
-	case proto.TypeBye:
-		c, ok := s.table.Get(msg.From)
-		if !ok {
-			return
-		}
-		data, err = s.open(h, data)
-		if err != nil {
-			log.Printf("error opening payload from %s: %v", msg.From, err)
-			return
-		}
-		err = proto.ParseBye(data)
-		if err != nil {
-			log.Printf("error parsing bye from %s: %v", msg.From, err)
-			return
-		}
-		s.table.Remove(msg.From)
-		s.rosterDirty = true
-		log.Printf("client %d (%s) said BYE", c.ID, c.Name)
-	}
+	s.handleSession(in)
 }
 
 func (s *Server) findByKey(key [32]byte) (*Client, bool) {
