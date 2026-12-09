@@ -14,5 +14,4 @@ type Client struct {
 	key      [32]byte
 	sess     *session.Session
 	lastSeen time.Time
-	//sendCounter uint64	// no longer needed
 }
