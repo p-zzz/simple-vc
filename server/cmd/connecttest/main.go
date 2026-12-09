@@ -1,11 +1,16 @@
 // connecttest: scratch tool that plays a client through the entire handshake:
 // HELLO -> CHALLENGE -> CONNECT -> ACCEPT -> FINISH -> WELCOME (or REJECT),
 //
-//	go run ./cmd/connecttest -password <server password> [-addr 127.0.0.1:24682]
+//	go run ./cmd/connecttest -password <server password> [-addr 127.0.0.1:24682] [-slow]
 //
 // The server must be running with enrollment on. Every run uses fresh random
 // identities, so it adds a few friends ("ct-xxxxxx") to clients.txt; delete
 // them afterwards and send SIGHUP (or restart) for a clean list.
+//
+// After the handshake checks it runs real session traffic: encrypted PING and
+// PONG, ROSTER, VOICE between clients, BYE, packets the server must ignore, and
+// a client whose address changes. With -slow it also waits out the 10 s idle
+// timeout.
 package main
 
 import (
@@ -98,6 +103,25 @@ func exchange(conn *net.UDPConn, pkt []byte) []byte {
 		die("read: %v", err)
 	}
 	return buf[:n]
+}
+
+// exchangeAll sends pkt and collects every reply until it has been quiet for a moment.
+// Use it where more than one datagram can come back (the server sends a ROSTER
+// right after a WELCOME).
+func exchangeAll(conn *net.UDPConn, pkt []byte) [][]byte {
+	if _, err := conn.Write(pkt); err != nil {
+		die("write: %v", err)
+	}
+	var out [][]byte
+	buf := make([]byte, 2048)
+	for {
+		conn.SetReadDeadline(time.Now().Add(readLimit))
+		n, err := conn.Read(buf)
+		if err != nil {
+			return out
+		}
+		out = append(out, bytes.Clone(buf[:n]))
+	}
 }
 
 func helloPacket() []byte {
@@ -232,6 +256,7 @@ type outcome struct {
 	reply   []byte   // what came back (nil: nothing)
 	h3      []byte   // handshake hash after message 3
 	recvKey [32]byte // key for server-to-client session packets
+	sendKey [32]byte // key for client-to-server session packets
 }
 
 // finish sends FINISH and returns whatever the server answers.
@@ -254,6 +279,7 @@ func (a *attempt) finish(mode byte, name string, proof []byte) outcome {
 		pkt:     pkt,
 		h3:      bytes.Clone(a.hs.ChannelBinding()),
 		recvKey: cs2.UnsafeKey(), // state 2 is server to client
+		sendKey: cs1.UnsafeKey(), // state 1 is client to server
 	}
 	o.reply = exchange(a.conn, pkt)
 	return o
@@ -329,6 +355,7 @@ func randHex(n int) string {
 func main() {
 	addr := flag.String("addr", "127.0.0.1:24682", "server address")
 	password := flag.String("password", "", "server password (must match password in server.conf)")
+	slow := flag.Bool("slow", false, "also test the idle timeout (takes about 15 s more)")
 	flag.Parse()
 
 	newKey := func() noise.DHKey {
@@ -344,14 +371,20 @@ func main() {
 
 	fmt.Println("== enroll (mode 1) with a new key")
 	a := begin(*addr, static)
-	fmt.Printf("      salt %x\n      h2   %x\n", a.salt, a.h2)
 	defer a.conn.Close()
 	connectEdgeCases(a)
 	kpw := deriveKpw(*password, a.salt)
 	o := a.finish(modeEnroll, name, proofOf(kpw, "client", a.h2))
 	checkWelcome("enroll", o, true, kpw)
-	again := exchange(a.conn, o.pkt)
-	check("repeated FINISH gets the identical WELCOME", len(again) > 0 && bytes.Equal(again, o.reply), describe(again))
+	same := false
+	replies := exchangeAll(a.conn, o.pkt)
+	for _, r := range replies {
+		if bytes.Equal(r, o.reply) {
+			same = true
+		}
+	}
+	check("repeated FINISH gets the identical WELCOME", same,
+		fmt.Sprintf("%d packets came back, none identical to the first WELCOME", len(replies)))
 
 	fmt.Println("== login (mode 0) with the same key, new connection")
 	b := begin(*addr, static)
@@ -405,8 +438,364 @@ func main() {
 	got = exchange(h, stray)
 	check("FINISH from an address with no handshake gets no reply", got == nil, describe(got))
 
+	trafficTests(*addr, *password, *slow)
+
 	if failed {
 		os.Exit(1)
 	}
 	fmt.Println("all checks passed")
+}
+
+// --- session traffic -------------------------------------------------------
+
+const (
+	typeVoice  = 0x10
+	typePing   = 0x11
+	typePong   = 0x12
+	typeBye    = 0x13
+	typeRoster = 0x14
+
+	quiet = 250 * time.Millisecond // how long a drain waits for more packets
+)
+
+// peer is one enrolled client with a live session.
+type peer struct {
+	conn    *net.UDPConn
+	name    string
+	id      uint16
+	rooms   int      // number of rooms the server has (from WELCOME)
+	sendKey [32]byte // client to server
+	recvKey [32]byte // server to client
+	sendCtr uint64   // our next counter (the first packet we send is 0)
+	lastCtr uint64   // highest server counter seen (WELCOME was 0)
+	badOpen int      // server packets that did not decrypt
+	badCtr  int      // server packets whose counter did not increase
+}
+
+type packet struct {
+	typ     byte
+	id      uint16
+	counter uint64
+	plain   []byte
+}
+
+type rosterEntry struct {
+	id   uint16
+	room uint8
+	name string
+}
+
+// join enrolls a brand-new client and returns it with its session set up.
+func join(addr, password string) *peer {
+	static, err := noise.DH25519.GenerateKeypair(rand.Reader)
+	if err != nil {
+		die("keypair: %v", err)
+	}
+	name := "ct-" + randHex(3)
+	a := begin(addr, static)
+	kpw := deriveKpw(password, a.salt)
+	o := a.finish(modeEnroll, name, proofOf(kpw, "client", a.h2))
+	if len(o.reply) == 0 || o.reply[0] == typeReject {
+		die("join %s: %s", name, describe(o.reply))
+	}
+	typ, _, counter, plain, err := openSession(o.recvKey, o.reply)
+	if err != nil || typ != typeWelcome || len(plain) < 8 {
+		die("join %s: bad WELCOME (type %#x, %d bytes, err %v)", name, typ, len(plain), err)
+	}
+	return &peer{
+		conn:    a.conn,
+		name:    name,
+		id:      binary.BigEndian.Uint16(plain[0:2]),
+		rooms:   int(plain[7]),
+		sendKey: o.sendKey,
+		recvKey: o.recvKey,
+		lastCtr: counter,
+	}
+}
+
+// build seals one client-to-server packet: type | id | counter | ciphertext+tag.
+// Nonce = 4 zero bytes || counter (little-endian). Associated data = the header.
+func (p *peer) build(typ byte, id uint16, payload []byte) []byte {
+	aead, err := chacha20poly1305.New(p.sendKey[:])
+	if err != nil {
+		die("aead: %v", err)
+	}
+	hdr := make([]byte, 11)
+	hdr[0] = typ
+	binary.BigEndian.PutUint16(hdr[1:3], id)
+	binary.BigEndian.PutUint64(hdr[3:11], p.sendCtr)
+	var nonce [12]byte
+	binary.LittleEndian.PutUint64(nonce[4:], p.sendCtr)
+	p.sendCtr++
+	return aead.Seal(bytes.Clone(hdr), nonce[:], payload, hdr)
+}
+
+func (p *peer) send(typ byte, payload []byte) {
+	if _, err := p.conn.Write(p.build(typ, p.id, payload)); err != nil {
+		die("write: %v", err)
+	}
+}
+
+// drain reads from conn until it has been quiet for a moment, opening every
+// packet with this client's receive key.
+func (p *peer) drain(conn *net.UDPConn) []packet {
+	var out []packet
+	buf := make([]byte, 2048)
+	for {
+		conn.SetReadDeadline(time.Now().Add(quiet))
+		n, err := conn.Read(buf)
+		if err != nil {
+			return out
+		}
+		typ, id, counter, plain, err := openSession(p.recvKey, buf[:n])
+		if err != nil {
+			p.badOpen++
+			continue
+		}
+		if counter <= p.lastCtr {
+			p.badCtr++
+		} else {
+			p.lastCtr = counter
+		}
+		out = append(out, packet{typ: typ, id: id, counter: counter, plain: bytes.Clone(plain)})
+	}
+}
+
+func only(pp []packet, typ byte) []packet {
+	var out []packet
+	for _, p := range pp {
+		if p.typ == typ {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// PING payload: token u32 | room u8
+func pingPayload(token uint32, room uint8) []byte {
+	p := make([]byte, 5)
+	binary.BigEndian.PutUint32(p[0:4], token)
+	p[4] = room
+	return p
+}
+
+func tokenBytes(token uint32) []byte {
+	b := make([]byte, 4)
+	binary.BigEndian.PutUint32(b, token)
+	return b
+}
+
+// parseRoster decodes: count u8, then per entry id u16 | room u8 | name_len u8 | name.
+func parseRoster(p []byte) ([]rosterEntry, bool) {
+	if len(p) < 1 {
+		return nil, false
+	}
+	count, pos := int(p[0]), 1
+	var out []rosterEntry
+	for i := 0; i < count; i++ {
+		if len(p)-pos < 4 {
+			return nil, false
+		}
+		nl := int(p[pos+3])
+		if len(p)-(pos+4) < nl {
+			return nil, false
+		}
+		out = append(out, rosterEntry{
+			id:   binary.BigEndian.Uint16(p[pos : pos+2]),
+			room: p[pos+2],
+			name: string(p[pos+4 : pos+4+nl]),
+		})
+		pos += 4 + nl
+	}
+	return out, pos == len(p)
+}
+
+// lastRoster returns the newest ROSTER among pp.
+func lastRoster(pp []packet) ([]rosterEntry, bool) {
+	rr := only(pp, typeRoster)
+	if len(rr) == 0 {
+		return nil, false
+	}
+	return parseRoster(rr[len(rr)-1].plain)
+}
+
+func rosterHas(r []rosterEntry, p *peer, room uint8) bool {
+	for _, e := range r {
+		if e.id == p.id && e.room == room && e.name == p.name {
+			return true
+		}
+	}
+	return false
+}
+
+func rosterLists(r []rosterEntry, id uint16) bool {
+	for _, e := range r {
+		if e.id == id {
+			return true
+		}
+	}
+	return false
+}
+
+func dialUDP(addr string) *net.UDPConn {
+	raddr, err := net.ResolveUDPAddr("udp", addr)
+	if err != nil {
+		die("%v", err)
+	}
+	conn, err := net.DialUDP("udp", nil, raddr)
+	if err != nil {
+		die("%v", err)
+	}
+	return conn
+}
+
+func trafficTests(addr, password string, slow bool) {
+	var all []*peer
+	newPeer := func() *peer {
+		p := join(addr, password)
+		all = append(all, p)
+		return p
+	}
+
+	fmt.Println("== session traffic: PING, PONG and ROSTER")
+	a, b, c := newPeer(), newPeer(), newPeer()
+	fmt.Printf("      ids: a=%d b=%d c=%d, the server has %d rooms\n", a.id, b.id, c.id, a.rooms)
+	if a.rooms < 4 {
+		die("these checks use rooms 1 to 3: set rooms = 4 (or more) in server.conf")
+	}
+
+	// a and b go to room 1, c to room 2
+	a.send(typePing, pingPayload(0xA0A0A0A0, 1))
+	b.send(typePing, pingPayload(0xB0B0B0B0, 1))
+	c.send(typePing, pingPayload(0xC0C0C0C0, 2))
+	got := map[*peer][]packet{a: a.drain(a.conn), b: b.drain(b.conn), c: c.drain(c.conn)}
+
+	for _, x := range []struct {
+		p     *peer
+		token uint32
+	}{{a, 0xA0A0A0A0}, {b, 0xB0B0B0B0}, {c, 0xC0C0C0C0}} {
+		pongs := only(got[x.p], typePong)
+		check("ping from "+x.p.name+" gets exactly one PONG", len(pongs) == 1, fmt.Sprintf("got %d", len(pongs)))
+		if len(pongs) == 1 {
+			check(x.p.name+": PONG carries our token", bytes.Equal(pongs[0].plain, tokenBytes(x.token)),
+				fmt.Sprintf("got %x", pongs[0].plain))
+			check(x.p.name+": PONG header id is 0 (the server)", pongs[0].id == 0, fmt.Sprintf("id %d", pongs[0].id))
+		}
+	}
+
+	r, ok := lastRoster(got[b])
+	check("b gets a well-formed ROSTER", ok, "no ROSTER, or it does not parse")
+	if ok {
+		check("ROSTER lists a in room 1 with the stored name", rosterHas(r, a, 1), fmt.Sprintf("%+v", r))
+		check("ROSTER lists b in room 1", rosterHas(r, b, 1), fmt.Sprintf("%+v", r))
+		check("ROSTER lists c in room 2", rosterHas(r, c, 2), fmt.Sprintf("%+v", r))
+	}
+
+	c.send(typePing, pingPayload(0xC1C1C1C1, uint8(c.rooms))) // the first room that does not exist
+	check("a PING for a room that does not exist is still answered (it is the keepalive)",
+		len(only(c.drain(c.conn), typePong)) == 1, "no PONG")
+
+	fmt.Println("== VOICE")
+	voice := []byte{0x12, 0x34, 0x00, 0xDE, 0xAD, 0xBE, 0xEF}
+	a.send(typeVoice, voice)
+	vb := only(b.drain(b.conn), typeVoice)
+	va := only(a.drain(a.conn), typeVoice)
+	vc := only(c.drain(c.conn), typeVoice)
+	check("b (same room) gets exactly one VOICE", len(vb) == 1, fmt.Sprintf("got %d", len(vb)))
+	if len(vb) == 1 {
+		check("the copy carries the speaker's id", vb[0].id == a.id, fmt.Sprintf("id %d, want %d", vb[0].id, a.id))
+		check("the payload is unchanged", bytes.Equal(vb[0].plain, voice), fmt.Sprintf("got %x", vb[0].plain))
+	}
+	check("the speaker hears no echo", len(va) == 0, fmt.Sprintf("got %d", len(va)))
+	check("c (another room) hears nothing", len(vc) == 0, fmt.Sprintf("got %d", len(vc)))
+
+	fmt.Println("== packets the server must ignore")
+	pkt := a.build(typePing, a.id, pingPayload(1, 1))
+	a.conn.Write(pkt)
+	a.conn.Write(pkt)
+	check("a replayed packet is answered once", len(only(a.drain(a.conn), typePong)) == 1, "expected exactly one PONG")
+
+	bad := a.build(typePing, a.id, pingPayload(2, 1))
+	bad[len(bad)-1] ^= 0x01
+	a.conn.Write(bad)
+	check("a damaged tag gets no answer", len(only(a.drain(a.conn), typePong)) == 0, "got a PONG")
+
+	rewritten := a.build(typePing, a.id, pingPayload(3, 1))
+	rewritten[0] = typeBye // the header is authenticated: this must fail, not remove a
+	a.conn.Write(rewritten)
+	a.conn.Write(a.build(typePing, 0xFFFF, pingPayload(4, 1))) // an id nobody has
+	a.conn.Write([]byte{typePing, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0})
+	check("a PING rewritten as BYE, an unknown id and a short datagram get no answer",
+		len(only(a.drain(a.conn), typePong)) == 0, "got a PONG")
+
+	a.send(typePing, pingPayload(5, 1))
+	check("a still works after all that", len(only(a.drain(a.conn), typePong)) == 1, "no PONG")
+
+	fmt.Println("== the client's address changes (NAT rebinding)")
+	attacker := dialUDP(addr)
+	defer attacker.Close()
+	forged := a.build(typePing, a.id, pingPayload(6, 1))
+	forged[len(forged)-1] ^= 0x01
+	attacker.Write(forged)
+	check("a forged packet from another address does not hijack the client",
+		len(only(a.drain(attacker), typePong)) == 0, "the attacker got a PONG")
+
+	moved := dialUDP(addr)
+	defer moved.Close()
+	moved.Write(a.build(typePing, a.id, pingPayload(7, 1)))
+	check("a valid packet from a new address gets its PONG there",
+		len(only(a.drain(moved), typePong)) == 1, "no PONG at the new address")
+	check("and nothing more arrives at the old address",
+		len(only(a.drain(a.conn), typePong)) == 0, "the old address still got a PONG")
+	a.conn.Close()
+	a.conn = moved
+
+	a.send(typeVoice, voice)
+	check("VOICE from the new address still reaches b", len(only(b.drain(b.conn), typeVoice)) == 1, "b got no VOICE")
+
+	fmt.Println("== BYE")
+	d, e := newPeer(), newPeer()
+	d.send(typePing, pingPayload(8, 3))
+	e.send(typePing, pingPayload(9, 3))
+	d.drain(d.conn)
+	e.drain(e.conn)
+	e.send(typeBye, nil)
+	rd, ok := lastRoster(d.drain(d.conn))
+	check("d gets a ROSTER after the BYE", ok, "no ROSTER")
+	if ok {
+		check("the ROSTER no longer lists e", !rosterLists(rd, e.id), fmt.Sprintf("%+v", rd))
+		check("the ROSTER still lists d", rosterLists(rd, d.id), fmt.Sprintf("%+v", rd))
+	}
+	e.send(typePing, pingPayload(10, 3))
+	check("a client that said BYE gets no PONG", len(only(e.drain(e.conn), typePong)) == 0, "got a PONG")
+	d.send(typeVoice, voice)
+	check("and receives no VOICE", len(only(e.drain(e.conn), typeVoice)) == 0, "got VOICE")
+
+	if slow {
+		fmt.Println("== idle timeout (takes about 15 s)")
+		g, f := newPeer(), newPeer()
+		for i := 0; i < 4; i++ { // g keeps talking, f stays silent
+			time.Sleep(3 * time.Second)
+			g.send(typePing, pingPayload(uint32(100+i), 0))
+		}
+		time.Sleep(time.Second)
+		f.send(typePing, pingPayload(200, 0))
+		check("a client silent for over 10 s is dropped: its PING gets no PONG",
+			len(only(f.drain(f.conn), typePong)) == 0, "got a PONG")
+		rg, ok := lastRoster(g.drain(g.conn))
+		check("the active client gets a ROSTER", ok, "no ROSTER")
+		if ok {
+			check("the ROSTER no longer lists the silent one", !rosterLists(rg, f.id), fmt.Sprintf("%+v", rg))
+			check("the ROSTER still lists the active one", rosterLists(rg, g.id), fmt.Sprintf("%+v", rg))
+		}
+	}
+
+	badOpen, badCtr := 0, 0
+	for _, p := range all {
+		badOpen += p.badOpen
+		badCtr += p.badCtr
+		p.conn.Close()
+	}
+	check("every packet the server sent could be decrypted", badOpen == 0, fmt.Sprintf("%d did not", badOpen))
+	check("the server's counters only ever went up", badCtr == 0, fmt.Sprintf("%d did not", badCtr))
 }
