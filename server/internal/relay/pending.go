@@ -47,10 +47,9 @@ func (p *pendingTable) Expire(now time.Time, maxAge time.Duration) {
 
 // Returns how many pending handshakes come from the same IP as addr.
 func (p *pendingTable) CountIP(addr netip.AddrPort) int {
-	ip := limitKey(addr.Addr())
 	n := 0
 	for key := range p.m {
-		if key.Addr().Unmap() == ip {
+		if limitKey(key.Addr()) == limitKey(addr.Addr()) {
 			n++
 		}
 	}

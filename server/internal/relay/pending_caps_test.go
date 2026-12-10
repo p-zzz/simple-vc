@@ -53,6 +53,29 @@ func TestCountIPTreats4In6AsTheSameIP(t *testing.T) {
 	}
 }
 
+// IPv6 counts per /64, like the bad-proof limiter: one host can pick any
+// address in its /64, so counting single addresses would not cap it.
+func TestCountIPv6PerSlash64(t *testing.T) {
+	p := newTestPending()
+	put(p, "[2001:db8:1:2::1]:5000")
+	put(p, "[2001:db8:1:2::1]:5001")
+	put(p, "[2001:db8:1:2:ffff::9]:5000")
+	put(p, "[2001:db8:1:3::1]:5000") // another /64
+	if n := p.CountIP(netip.MustParseAddrPort("[2001:db8:1:2::1]:6000")); n != 3 {
+		t.Fatalf("got %d, want 3", n)
+	}
+}
+
+func TestFullAtPerIPLimitIPv6(t *testing.T) {
+	p := newTestPending()
+	for i := 0; i < maxPendingPerIP; i++ {
+		put(p, netip.AddrPortFrom(netip.MustParseAddr("2001:db8::1"), uint16(5000+i)).String())
+	}
+	if !p.Full(netip.MustParseAddrPort("[2001:db8::2]:6000")) {
+		t.Fatal("a new address in a /64 at its limit must be refused")
+	}
+}
+
 func TestFullUnderPerIPLimit(t *testing.T) {
 	p := newTestPending()
 	for i := 0; i < maxPendingPerIP-1; i++ {
