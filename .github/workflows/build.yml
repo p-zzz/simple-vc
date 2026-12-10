@@ -49,7 +49,10 @@ jobs:
               | sudo tee /etc/apt/sources.list.d/ubuntu-archive.sources
             sudo apt-get update
           fi
-          sudo apt-get install -y --no-install-recommends cmake g++ pkg-config libsodium-dev libopus-dev
+          # GLFW (the app's window) needs the X11 and Wayland development packages.
+          sudo apt-get install -y --no-install-recommends cmake g++ pkg-config libsodium-dev libopus-dev \
+            libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev \
+            libxkbcommon-dev libwayland-dev
 
       - uses: actions/setup-go@v6
         with:
@@ -74,12 +77,14 @@ jobs:
       - name: Build (Release)
         run: |
           cmake -S client -B client/build-release -DCMAKE_BUILD_TYPE=Release -DSVC_SANITIZE=OFF
-          cmake --build client/build-release -j "$(nproc)" --target svc_cli
+          cmake --build client/build-release -j "$(nproc)" --target simple-vc svc_cli
 
       - uses: actions/upload-artifact@v6
         with:
           name: simple-vc-linux-ubuntu-x86_64
-          path: client/build-release/svc_cli
+          path: |
+            client/build-release/simple-vc
+            client/build-release/svc_cli
           if-no-files-found: error
 
   arch:
@@ -88,7 +93,8 @@ jobs:
     steps:
       - name: Install packages
         run: |
-          pacman -Syu --noconfirm --needed base-devel cmake pkgconf libsodium opus go git
+          pacman -Syu --noconfirm --needed base-devel cmake pkgconf libsodium opus go git \
+            libx11 libxrandr libxinerama libxcursor libxi libxext libxkbcommon wayland
 
       - uses: actions/checkout@v6
 
@@ -115,12 +121,14 @@ jobs:
       - name: Build (Release)
         run: |
           cmake -S client -B client/build-release -DCMAKE_BUILD_TYPE=Release -DSVC_SANITIZE=OFF
-          cmake --build client/build-release -j "$(nproc)" --target svc_cli
+          cmake --build client/build-release -j "$(nproc)" --target simple-vc svc_cli
 
       - uses: actions/upload-artifact@v6
         with:
           name: simple-vc-linux-arch-x86_64
-          path: client/build-release/svc_cli
+          path: |
+            client/build-release/simple-vc
+            client/build-release/svc_cli
           if-no-files-found: error
 
   windows:
@@ -145,5 +153,7 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: simple-vc-windows-x86_64
-          path: client/build/Release/svc_cli.exe
+          path: |
+            client/build/Release/simple-vc.exe
+            client/build/Release/svc_cli.exe
           if-no-files-found: error

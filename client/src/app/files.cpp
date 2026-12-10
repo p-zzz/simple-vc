@@ -21,10 +21,12 @@ namespace app {
 
 namespace {
 
+#ifndef _WIN32
 const char* env(const char* name) {
     const char* v = std::getenv(name);
     return (v != nullptr && *v != '\0') ? v : nullptr;
 }
+#endif
 
 // Writes data to path; the file is created with mode 0600 on Linux, so the
 // private key is never readable by others, not even for a moment.
@@ -82,12 +84,20 @@ bool ensure_dir(const fs::path& dir, std::string& error) {
 
 fs::path default_config_dir() {
 #ifdef _WIN32
-    if (const char* a = env("APPDATA")) return fs::path(a) / "svc";
+    // The wide-character version: a user name with letters outside the
+    // local code page (é, ł, 中) must still give the right path.
+    const wchar_t* a = _wgetenv(L"APPDATA");
+    if (a != nullptr && *a != L'\0') return fs::path(a) / "svc";
 #else
     if (const char* x = env("XDG_CONFIG_HOME")) return fs::path(x) / "svc";
     if (const char* h = env("HOME")) return fs::path(h) / ".config" / "svc";
 #endif
     return {};
+}
+
+bool write_text_file(const fs::path& dir, const std::string& filename, const std::string& data, std::string& error) {
+    if (!ensure_dir(dir, error)) return false;
+    return replace_file(dir / filename, data, error);
 }
 
 std::string to_hex(noise::View bytes) {
@@ -177,11 +187,10 @@ bool ServerList::load(const fs::path& dir, std::string& error) {
 }
 
 bool ServerList::save(const fs::path& dir, std::string& error) const {
-    if (!ensure_dir(dir, error)) return false;
     std::ostringstream out;
     out << "# simple-vc: servers this client enrolled on. host:port server-key name\n";
     for (const auto& [id, s] : servers_) out << id << ' ' << to_hex(s.key) << ' ' << s.name << '\n';
-    return replace_file(dir / "servers", out.str(), error);
+    return write_text_file(dir, "servers", out.str(), error);
 }
 
 const KnownServer* ServerList::find(const std::string& server) const {

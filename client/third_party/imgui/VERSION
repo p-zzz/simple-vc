@@ -1,0 +1,2 @@
+Dear ImGui v1.93.1 (https://github.com/ocornut/imgui, tag v1.93.1). MIT, see LICENSE.txt.
+Unmodified. Only the core files and the GLFW and OpenGL 3 backends; imgui_demo.cpp is left out.

@@ -52,6 +52,11 @@ private:
     std::map<std::string, KnownServer> servers_;
 };
 
+// Writes dir/filename (creating dir if needed) through a temporary file and
+// a rename, so a crash never leaves half a file. Mode 0600 on Linux.
+bool write_text_file(const std::filesystem::path& dir, const std::string& filename, const std::string& data,
+                     std::string& error);
+
 // The key used in the servers file.
 std::string server_id(const std::string& host, std::uint16_t port);
 

@@ -89,12 +89,49 @@ target_link_libraries(svc_audio PUBLIC proto svc_opus miniaudio)
 add_executable(svc_cli tools/svc_cli.cpp)
 target_link_libraries(svc_cli PRIVATE svc_core svc_audio)
 
+# ---- the app: Dear ImGui on GLFW and OpenGL 3 -------------------------------
+option(SVC_BUILD_APP "Build the simple-vc app (needs GLFW's build dependencies)" ON)
+if(SVC_BUILD_APP)
+  # GLFW from its release tarball, pinned by hash; built statically, so the
+  # app needs no libglfw on the machines it runs on. On Linux it builds
+  # both X11 and Wayland support (it needs their development packages).
+  include(FetchContent)
+  set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+  set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
+  FetchContent_Declare(glfw
+    URL https://github.com/glfw/glfw/archive/refs/tags/3.5.1.tar.gz
+    URL_HASH SHA256=5234f4f29473e9a06bc7847d8371858dd135d38466eeeaa652fdc9f8f9ff0c20
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+  FetchContent_MakeAvailable(glfw)
+
+  # Dear ImGui (vendored), with its GLFW and OpenGL 3 backends. The OpenGL 3
+  # backend loads the GL functions itself, so nothing links libGL.
+  add_library(imgui STATIC
+    third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp
+    third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp
+    third_party/imgui/backends/imgui_impl_glfw.cpp third_party/imgui/backends/imgui_impl_opengl3.cpp)
+  target_include_directories(imgui PUBLIC third_party/imgui third_party/imgui/backends)
+  target_compile_definitions(imgui PUBLIC IMGUI_DISABLE_DEMO_WINDOWS)
+  target_link_libraries(imgui PUBLIC glfw ${CMAKE_DL_LIBS})
+
+  # WIN32: a GUI application on Windows (no console window). It keeps main()
+  # as its entry point instead of WinMain.
+  add_executable(simple-vc WIN32
+    src/main.cpp src/ui/screens.cpp src/ui/fonts.cpp src/app/client.cpp src/app/settings.cpp)
+  target_link_libraries(simple-vc PRIVATE svc_core svc_audio imgui)
+  if(MSVC)
+    target_link_options(simple-vc PRIVATE /ENTRY:mainCRTStartup)
+  endif()
+endif()
+
 # ---- tests -----------------------------------------------------------------
 enable_testing()
 add_executable(svc_tests
   tests/main.cpp tests/vectors_test.cpp tests/handshake_packets_test.cpp
   tests/crypto_test.cpp tests/session_test.cpp tests/handshake_test.cpp tests/files_test.cpp
-  tests/jitter_test.cpp tests/audio_test.cpp)
+  tests/jitter_test.cpp tests/audio_test.cpp tests/settings_test.cpp src/app/settings.cpp)
 target_include_directories(svc_tests PRIVATE third_party/doctest)
 target_link_libraries(svc_tests PRIVATE svc_core svc_audio)
 target_compile_definitions(svc_tests PRIVATE
