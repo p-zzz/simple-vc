@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"voip-server/internal/auth"
 	"voip-server/internal/config"
@@ -28,10 +29,11 @@ func newTestServer(t *testing.T) *Server {
 		kpw[i] = byte(i)
 	}
 	return &Server{
-		table: NewTable(),
-		store: st,
-		cfg:   config.Config{Enrollment: true, MaxClients: 4},
-		kpw:   kpw,
+		table:   NewTable(),
+		store:   st,
+		cfg:     config.Config{Enrollment: true, MaxClients: 4},
+		kpw:     kpw,
+		limiter: newAttemptLimiter(),
 	}
 }
 
@@ -242,5 +244,26 @@ func TestAdmitChangesNothing(t *testing.T) {
 	}
 	if s.table.Len() != before {
 		t.Error("admit changed the client table")
+	}
+}
+
+// Once the global budget of bad proofs is used up, only new enrollments are
+// refused. Enrolled keys still get in, in either mode.
+func TestAdmitGlobalLimitOnlyBlocksNewEnrollments(t *testing.T) {
+	s := newTestServer(t)
+	enroll(t, s, testKey(1), "alice", false)
+	now := time.Now()
+	for i := 0; i < maxBadProofsAll; i++ {
+		s.limiter.Fail(netip.AddrFrom4([4]byte{10, 2, 0, byte(i)}), now)
+	}
+
+	if got := s.admit(testKey(2), enrollPayload(s, "bob"), testH2()); got != proto.TooManyAttempts {
+		t.Errorf("new enrollment: got %v, want TooManyAttempts", got)
+	}
+	if got := s.admit(testKey(1), proto.FinishPayload{Mode: proto.ModeConnect}, testH2()); got != proto.Accepted {
+		t.Errorf("enrolled key, mode 0: got %v, want Accepted", got)
+	}
+	if got := s.admit(testKey(1), enrollPayload(s, "alice"), testH2()); got != proto.Accepted {
+		t.Errorf("enrolled key, mode 1: got %v, want Accepted", got)
 	}
 }

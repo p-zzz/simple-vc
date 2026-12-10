@@ -76,13 +76,24 @@ func TestLimiterGlobalLimit(t *testing.T) {
 	for i := 0; i < maxBadProofsAll-1; i++ {
 		l.Fail(netip.AddrFrom4([4]byte{10, 2, byte(i >> 8), byte(i)}), limT0)
 	}
-	fresh := mustIP("192.168.1.1")
-	if l.Blocked(fresh, limT0) {
-		t.Fatal("one below the global limit must not block a fresh IP")
+	if l.GlobalBlocked(limT0) {
+		t.Fatal("one below the global limit must not block")
 	}
 	l.Fail(netip.AddrFrom4([4]byte{10, 3, 0, 0}), limT0)
-	if !l.Blocked(fresh, limT0) {
-		t.Fatal("at the global limit even a fresh IP must be blocked")
+	if !l.GlobalBlocked(limT0) {
+		t.Fatal("the global limit must block")
+	}
+}
+
+// The global budget only guards password proofs: a fresh IP is not blocked
+// from handshaking, so enrolled clients can still connect.
+func TestLimiterGlobalLimitDoesNotBlockOtherIPs(t *testing.T) {
+	l := newAttemptLimiter()
+	for i := 0; i < maxBadProofsAll; i++ {
+		l.Fail(netip.AddrFrom4([4]byte{10, 2, byte(i >> 8), byte(i)}), limT0)
+	}
+	if l.Blocked(mustIP("192.168.1.1"), limT0) {
+		t.Fatal("the global limit must not block a fresh IP")
 	}
 }
 
@@ -91,7 +102,7 @@ func TestLimiterGlobalWindowExpires(t *testing.T) {
 	for i := 0; i < maxBadProofsAll; i++ {
 		l.Fail(netip.AddrFrom4([4]byte{10, 2, byte(i >> 8), byte(i)}), limT0)
 	}
-	if l.Blocked(mustIP("192.168.1.1"), limT0.Add(badProofWindow)) {
+	if l.GlobalBlocked(limT0.Add(badProofWindow)) {
 		t.Fatal("the global block must end with its window")
 	}
 }

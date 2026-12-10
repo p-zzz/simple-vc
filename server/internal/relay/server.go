@@ -371,6 +371,9 @@ func (s *Server) admit(key [32]byte, p proto.FinishPayload, h2 []byte) proto.Rea
 			if !s.cfg.Enrollment {
 				return proto.EnrollmentClosed
 			}
+			if s.limiter.GlobalBlocked(time.Now()) {
+				return proto.TooManyAttempts
+			}
 			if !auth.Equal(auth.ClientProof(s.kpw, h2), p.Proof) {
 				return proto.BadPassword
 			}

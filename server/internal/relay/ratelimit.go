@@ -5,7 +5,9 @@ import (
 	"time"
 )
 
-// FIX: someone can use up the global budget and block enrollment for a minute
+// The global budget caps online password guessing from many sources at
+// once. Anyone can use it up and block new enrollments for a minute, so it
+// is only checked before a password proof, never for keys already enrolled.
 const (
 	badProofWindow  = time.Minute
 	maxBadProofsIP  = 5
@@ -46,11 +48,15 @@ func (w *failWindow) full(now time.Time, limit int) bool {
 	return w.open(now) && w.n >= limit
 }
 
-// true if the global window or this IP's window is still open
+// true if this IP's window is still open
 // (now less than start+badProofWindow) and its count has reached the limit.
 func (a *attemptLimiter) Blocked(ip netip.Addr, now time.Time) bool {
-	return a.global.full(now, maxBadProofsAll) ||
-		a.perIP[limitKey(ip)].full(now, maxBadProofsIP)
+	return a.perIP[limitKey(ip)].full(now, maxBadProofsIP)
+}
+
+// true if the global window is still open and its count has reached the limit.
+func (a *attemptLimiter) GlobalBlocked(now time.Time) bool {
+	return a.global.full(now, maxBadProofsAll)
 }
 
 // if the window for the IP (and the global one)
