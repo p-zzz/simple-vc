@@ -257,7 +257,10 @@ int main(int argc, char** argv) {
         }
         std::fprintf(stderr, "simple-vc: config %s, font %s\n", opt.config_dir.string().c_str(), font);
 
-        int extra_frames = 0;
+        // Draw a few frames before ever waiting: on Wayland a window only
+        // appears once it has drawn something, and until then no event
+        // would come to wake glfwWaitEvents.
+        int extra_frames = 3;
         std::uint64_t drawn_version = ~std::uint64_t{0};   // forces the first frame
         int drawn_meter = -1;
         bool drawn_talking = false;
