@@ -23,19 +23,25 @@ inline constexpr std::size_t pong_len         = 4;
 inline constexpr int max_roster_clients         = 32;
 inline constexpr std::size_t max_name_len       = 32;   // bytes
 
-enum class Error : std::uint8_t { ok, too_short, too_long, not_session, empty_frame, too_many, bad_name };
+enum class Error : std::uint8_t { ok, too_short, too_long, not_session, empty_frame, too_many, bad_name, wrong_type, bad_length };
 const char* to_string(Error e);
 
+// Packet types, protocol section 3. Below 0x10: handshake, plain.
+// 0x10 and above: session, always encrypted.
 enum class Type : std::uint8_t {
     hello     = 0x01,
     challenge = 0x02,
-    welcome   = 0x03,
+    // 0x03 is reserved: it was WELCOME in an earlier draft and is never reused.
     reject    = 0x04,
+    connect   = 0x05,
+    accept    = 0x06,
+    finish    = 0x07,
     voice     = 0x10,
     ping      = 0x11,
     pong      = 0x12,
     bye       = 0x13,
-    roster    = 0x14
+    roster    = 0x14,
+    welcome   = 0x15
 };
 
 struct Header {
@@ -72,6 +78,19 @@ struct RosterEntry {
 std::size_t put_header(std::span<std::uint8_t> dst, const Header& h);
 
 [[nodiscard]] Error parse_voice(std::span<const std::uint8_t> payload, Voice& out);
+// Writes frame_seq | flags | opus. Returns the bytes written, or 0 if dst is too small.
+std::size_t write_voice(std::span<std::uint8_t> dst, const Voice& v);
+
+// Wrap-aware frame_seq order (section 5): a is newer than b when it is less
+// than half the range (32768) ahead of b. seq_newer(0, 65535) is true.
+inline bool seq_newer(std::uint16_t a, std::uint16_t b) {
+    std::uint16_t ahead = static_cast<std::uint16_t>(a - b);
+    return ahead != 0 && ahead < 0x8000;
+}
+// Signed distance from b to a, in -32768..32767 (a - b, wrap-aware).
+inline int seq_diff(std::uint16_t a, std::uint16_t b) {
+    return static_cast<std::int16_t>(static_cast<std::uint16_t>(a - b));
+}
 
 [[nodiscard]] Error parse_ping(std::span<const std::uint8_t> payload, Ping& out);
 [[nodiscard]] Error parse_pong(std::span<const std::uint8_t> payload, Pong& out);

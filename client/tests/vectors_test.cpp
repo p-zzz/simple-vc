@@ -30,16 +30,7 @@ std::vector<std::string> split(const std::string& s, char c) {
 }
 
 std::string err_to_string(proto::Error err) {
-    switch (err) {
-        case proto::Error::ok:          return "ok";
-        case proto::Error::too_short:   return "too_short";
-        case proto::Error::too_long:    return "too_long";
-        case proto::Error::too_many:    return "too_many";
-        case proto::Error::not_session: return "not_session";
-        case proto::Error::empty_frame: return "empty_frame";
-        case proto::Error::bad_name:    return "bad_name";
-    }
-    return "?";
+    return proto::to_string(err);
 }
 
 std::string to_hex(std::span<const std::uint8_t> b) {

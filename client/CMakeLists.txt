@@ -11,7 +11,7 @@ option(SVC_SANITIZE "Build with AddressSanitizer and UBSan (Linux only)" ON)
 # warning and sanitizer flags, used by every target below.
 add_library(svc_flags INTERFACE)
 if(MSVC)
-  target_compile_options(svc_flags INTERFACE /W4 /permissive-)
+  target_compile_options(svc_flags INTERFACE /W4 /permissive- /utf-8)
 else()
   target_compile_options(svc_flags INTERFACE -Wall -Wextra -Wpedantic)
 endif()
@@ -20,15 +20,51 @@ if(SVC_SANITIZE AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_options(svc_flags INTERFACE -fsanitize=address,undefined)
 endif()
 
-# Packet code
-add_library(proto STATIC src/proto/proto.cpp src/proto/header.cpp src/proto/voice.cpp src/proto/ping.cpp src/proto/bye.cpp src/proto/roster.cpp)
+# ---- dependencies ----------------------------------------------------------
+# Linux: from the system, through pkg-config.
+# Windows: from vcpkg (manifest vcpkg.json, triplet x64-windows-static).
+if(WIN32)
+  find_package(unofficial-sodium CONFIG REQUIRED)
+  add_library(svc_sodium INTERFACE)
+  target_link_libraries(svc_sodium INTERFACE unofficial-sodium::sodium)
+else()
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(SODIUM REQUIRED IMPORTED_TARGET libsodium)
+  add_library(svc_sodium INTERFACE)
+  target_link_libraries(svc_sodium INTERFACE PkgConfig::SODIUM)
+endif()
+
+# ---- packet code (no dependencies) -----------------------------------------
+add_library(proto STATIC
+  src/proto/proto.cpp src/proto/header.cpp src/proto/voice.cpp src/proto/ping.cpp
+  src/proto/bye.cpp src/proto/roster.cpp src/proto/handshake.cpp src/proto/name.cpp)
 target_include_directories(proto PUBLIC src)
 target_link_libraries(proto PUBLIC svc_flags)
 
+# ---- everything except audio and UI: crypto, sessions, network, handshake --
+add_library(svc_core STATIC
+  src/crypto/noise.cpp src/crypto/auth.cpp
+  src/session/replay.cpp src/session/session.cpp
+  src/net/udp_socket.cpp
+  src/handshake/handshake.cpp
+  src/app/files.cpp src/app/connection.cpp)
+target_link_libraries(svc_core PUBLIC proto svc_sodium)
+if(WIN32)
+  target_link_libraries(svc_core PUBLIC ws2_32)
+endif()
+
+# ---- headless client --------------------------------------------------------
+add_executable(svc_cli tools/svc_cli.cpp)
+target_link_libraries(svc_cli PRIVATE svc_core)
+
+# ---- tests -----------------------------------------------------------------
 enable_testing()
-add_executable(proto_tests tests/main.cpp tests/vectors_test.cpp)
-target_include_directories(proto_tests PRIVATE third_party/doctest)
-target_link_libraries(proto_tests PRIVATE proto)
-target_compile_definitions(proto_tests PRIVATE
-  VECTORS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../docs/vectors.txt")
-add_test(NAME proto_tests COMMAND proto_tests)
+add_executable(svc_tests
+  tests/main.cpp tests/vectors_test.cpp tests/handshake_packets_test.cpp
+  tests/crypto_test.cpp tests/session_test.cpp tests/handshake_test.cpp tests/files_test.cpp)
+target_include_directories(svc_tests PRIVATE third_party/doctest)
+target_link_libraries(svc_tests PRIVATE svc_core)
+target_compile_definitions(svc_tests PRIVATE
+  VECTORS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../docs/vectors.txt"
+  CRYPTO_VECTORS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/crypto_vectors.txt")
+add_test(NAME svc_tests COMMAND svc_tests)

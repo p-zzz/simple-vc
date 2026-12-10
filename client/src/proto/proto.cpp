@@ -18,6 +18,10 @@ const char* to_string(Error e) {
             return "too_many";
         case Error::bad_name:
             return "bad_name";
+        case Error::wrong_type:
+            return "wrong_type";
+        case Error::bad_length:
+            return "bad_length";
     }
     return "?";
 }
