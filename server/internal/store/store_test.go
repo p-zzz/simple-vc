@@ -114,6 +114,10 @@ func TestOpenErrors(t *testing.T) {
 		{"unknown status", keyHex(1) + "  bnaned  john\n", 1},
 		{"duplicate key", keyHex(1) + " ok john\n" + keyHex(1) + " ok other\n", 2},
 		{"duplicate name, other case", keyHex(1) + " ok john\n" + keyHex(2) + " ok JOHN\n", 2},
+		{"name too long", keyHex(1) + " ok " + strings.Repeat("a", 33) + "\n", 1},
+		{"name too long in bytes, not characters", keyHex(1) + " ok Ελληνικά-ονόματα-μακριά\n", 1},
+		{"name not UTF-8", keyHex(1) + " ok jo\xffhn\n", 1},
+		{"name with a control character", keyHex(1) + " ok jo\thn\n", 1},
 		{"line numbers count comments and blanks", "# c\n\n" + keyHex(1) + " nope john\n", 3},
 	}
 	for _, tc := range cases {
