@@ -1,5 +1,6 @@
 #include "audio/engine.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 

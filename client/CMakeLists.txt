@@ -16,6 +16,8 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_library(svc_flags INTERFACE)
 if(MSVC)
   target_compile_options(svc_flags INTERFACE /W4 /permissive- /utf-8)
+  # std::getenv and friends are standard C++; MSVC's "unsafe" warning is noise here.
+  target_compile_definitions(svc_flags INTERFACE _CRT_SECURE_NO_WARNINGS)
 else()
   target_compile_options(svc_flags INTERFACE -Wall -Wextra -Wpedantic)
 endif()

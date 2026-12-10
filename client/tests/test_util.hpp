@@ -1,6 +1,7 @@
 #pragma once
 // Helpers shared by the tests.
 
+#include <algorithm>
 #include <cstdint>
 #include <fstream>
 #include <map>

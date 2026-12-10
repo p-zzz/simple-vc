@@ -13,7 +13,12 @@
 #  endif
 #  include <winsock2.h>
 #  include <ws2tcpip.h>
-#  include <mstcpip.h>   // SIO_UDP_CONNRESET
+#  include <mstcpip.h>
+// SIO_UDP_CONNRESET is documented as _WSAIOW(IOC_VENDOR, 12), but not every
+// Windows SDK defines it in the headers above. Define it ourselves if needed.
+#  ifndef SIO_UDP_CONNRESET
+#    define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
+#  endif
 #else
 #  include <arpa/inet.h>
 #  include <cerrno>

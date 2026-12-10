@@ -48,7 +48,9 @@ printf '%s\n' "$PASSWORD" > "$TMP/password"
 printf '%s\n' "wrong-$PASSWORD" > "$TMP/wrong-password"
 
 echo "== building the server"
-(cd "$ROOT/server" && go build -o "$TMP/voipd" ./cmd/voipd) || { echo "server build failed"; exit 2; }
+# -buildvcs=false: a throwaway test binary needs no version stamp, and the
+# stamp needs a git that trusts the checkout (not so in CI containers).
+(cd "$ROOT/server" && go build -buildvcs=false -o "$TMP/voipd" ./cmd/voipd) || { echo "server build failed"; exit 2; }
 
 # write_config PORT
 write_config() {

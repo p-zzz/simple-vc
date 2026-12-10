@@ -3,6 +3,7 @@
 
 #include <doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 #include <thread>

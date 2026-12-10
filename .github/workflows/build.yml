@@ -21,14 +21,14 @@ jobs:
   ubuntu:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Install packages
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake g++ pkg-config libsodium-dev libopus-dev
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
@@ -51,7 +51,7 @@ jobs:
           cmake -S client -B client/build-release -DCMAKE_BUILD_TYPE=Release -DSVC_SANITIZE=OFF
           cmake --build client/build-release -j "$(nproc)" --target svc_cli
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: simple-vc-linux-ubuntu-x86_64
           path: client/build-release/svc_cli
@@ -65,7 +65,12 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed base-devel cmake pkgconf libsodium opus go git
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+
+      # The checkout belongs to another user than the container's root, and
+      # git refuses to work in it ("dubious ownership") unless told it is safe.
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Build (Debug, sanitizers)
         run: |
@@ -85,7 +90,7 @@ jobs:
           cmake -S client -B client/build-release -DCMAKE_BUILD_TYPE=Release -DSVC_SANITIZE=OFF
           cmake --build client/build-release -j "$(nproc)" --target svc_cli
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: simple-vc-linux-arch-x86_64
           path: client/build-release/svc_cli
@@ -94,7 +99,7 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Configure (vcpkg, x64-windows-static)
         shell: pwsh
@@ -110,7 +115,7 @@ jobs:
       - name: Unit tests
         run: client/build/Release/svc_tests.exe
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: simple-vc-windows-x86_64
           path: client/build/Release/svc_cli.exe
