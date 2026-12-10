@@ -26,8 +26,10 @@ func mustLoad(t *testing.T, content string) Config {
 	return c
 }
 
+// The file paths are set to the development ones, so only the other fields
+// fall back to their defaults.
 func TestLoadDefaults(t *testing.T) {
-	c := mustLoad(t, "password = x\n")
+	c := mustLoad(t, "password = x\nclients_file = clients.txt\nkey_file = server.key\n")
 	want := Config{
 		Listen:      ":24682",
 		Password:    "x",
