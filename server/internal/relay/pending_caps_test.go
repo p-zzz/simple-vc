@@ -155,3 +155,38 @@ func TestFullReplacementAtTotalLimitIsAccepted(t *testing.T) {
 		t.Fatal("replacing an existing entry must work even when the table is full")
 	}
 }
+
+func TestCountIPIgnoresFinishedHandshakes(t *testing.T) {
+	p := newTestPending()
+	for i := 0; i < maxPendingPerIP; i++ {
+		a := netip.AddrPortFrom(netip.MustParseAddr("10.0.0.1"), uint16(5000+i))
+		p.Put(a, &pendingHandshake{welcome: []byte{1}})
+	}
+	addr := netip.MustParseAddrPort("10.0.0.1:9999")
+	if n := p.CountIP(addr); n != 0 {
+		t.Fatalf("got %d, want 0: finished handshakes must not count", n)
+	}
+	if p.Full(addr) {
+		t.Fatal("finished handshakes must not block a new one")
+	}
+}
+
+func TestFullCountsOnlyUnfinishedHandshakes(t *testing.T) {
+	p := newTestPending()
+	for i := 0; i < maxPendingPerIP-1; i++ {
+		a := netip.AddrPortFrom(netip.MustParseAddr("10.0.0.1"), uint16(5000+i))
+		p.Put(a, &pendingHandshake{}) // still in progress
+	}
+	for i := 0; i < 10; i++ {
+		a := netip.AddrPortFrom(netip.MustParseAddr("10.0.0.1"), uint16(6000+i))
+		p.Put(a, &pendingHandshake{welcome: []byte{1}}) // finished
+	}
+	addr := netip.MustParseAddrPort("10.0.0.1:9999")
+	if p.Full(addr) {
+		t.Fatal("one below the limit of unfinished handshakes must be accepted")
+	}
+	p.Put(netip.MustParseAddrPort("10.0.0.1:7000"), &pendingHandshake{})
+	if !p.Full(addr) {
+		t.Fatal("at the limit of unfinished handshakes it must be refused")
+	}
+}
