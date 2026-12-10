@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 	"voip-server/internal/proto"
@@ -18,6 +19,7 @@ var ErrIO = errors.New("error opening file")
 var ErrNameTaken = errors.New("error duplicate name")
 var ErrDuplicateKey = errors.New("error duplicate key")
 var ErrNotKey = errors.New("error key doesn't exist")
+var ErrChanged = errors.New("clients file changed on disk since it was read: reload first (SIGHUP)")
 
 type Record struct {
 	Key    [32]byte
@@ -26,8 +28,37 @@ type Record struct {
 }
 
 type Store struct {
-	m    map[[32]byte]*Record
-	path string
+	m     map[[32]byte]*Record
+	path  string
+	stamp stamp // the file as it was when last read or written
+}
+
+// stamp identifies one version of the clients file, so that save can tell
+// whether someone edited it by hand since the store last read or wrote it.
+type stamp struct {
+	exists bool
+	mod    time.Time
+	size   int64
+}
+
+func stampOf(fi fs.FileInfo) stamp {
+	return stamp{exists: true, mod: fi.ModTime(), size: fi.Size()}
+}
+
+func (a stamp) same(b stamp) bool {
+	return a.exists == b.exists && a.mod.Equal(b.mod) && a.size == b.size
+}
+
+// stampPath stamps the file at path. A missing file gives the zero stamp.
+func stampPath(path string) (stamp, error) {
+	fi, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return stamp{}, nil
+	}
+	if err != nil {
+		return stamp{}, err
+	}
+	return stampOf(fi), nil
 }
 
 func newStore() *Store {
@@ -46,6 +77,11 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	s.stamp = stampOf(fi)
 
 	sc := bufio.NewScanner(f)
 	lineNo := 0
@@ -97,7 +133,17 @@ func Open(path string) (*Store, error) {
 	return s, nil
 }
 
+// save writes the whole list. It refuses if the file was changed since the
+// store last read or wrote it, because writing would undo those hand edits.
 func (s *Store) save() error {
+	cur, err := stampPath(s.path)
+	if err != nil {
+		return err
+	}
+	if !cur.same(s.stamp) {
+		return ErrChanged
+	}
+
 	recs := make([]*Record, 0, len(s.m))
 	for _, r := range s.m {
 		recs = append(recs, r)
@@ -129,7 +175,13 @@ func (s *Store) save() error {
 		os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	if err := os.Rename(tmp, s.path); err != nil {
+		return err
+	}
+	// If this fails the stamp no longer matches the file, so the next save
+	// refuses until a reload: safe, and only after a failing stat.
+	s.stamp, _ = stampPath(s.path)
+	return nil
 }
 
 func (s *Store) Lookup(key [32]byte) (Record, bool) {
@@ -210,5 +262,6 @@ func (s *Store) Reload() error {
 		return err
 	}
 	s.m = fresh.m
+	s.stamp = fresh.stamp
 	return nil
 }

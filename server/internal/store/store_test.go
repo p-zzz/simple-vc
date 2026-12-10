@@ -315,3 +315,45 @@ func TestReloadMissingFileKeepsOldData(t *testing.T) {
 		t.Error("a failed Reload emptied the store")
 	}
 }
+
+// A hand edit that was not reloaded yet must not be undone by the next save.
+func TestSaveRefusesWhenFileChangedOnDisk(t *testing.T) {
+	path := tempPath(t)
+	s := mustOpen(t, path)
+	mustAdd(t, s, Record{Key: testKey(1), Name: "john"})
+
+	edited := keyHex(1) + "  banned  john\n"
+	writeFile(t, path, edited) // the admin bans john, but does not reload
+
+	if err := s.Add(Record{Key: testKey(2), Name: "anna"}); !errors.Is(err, ErrChanged) {
+		t.Fatalf("Add after a hand edit: err = %v, want ErrChanged", err)
+	}
+	if err := s.SetBanned(testKey(1), false); !errors.Is(err, ErrChanged) {
+		t.Fatalf("SetBanned after a hand edit: err = %v, want ErrChanged", err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != edited {
+		t.Errorf("the hand edit was overwritten:\n%s", got)
+	}
+	if _, ok := s.Lookup(testKey(2)); ok {
+		t.Error("a refused Add left the record in memory")
+	}
+
+	// after a reload, saving works again and keeps the edit
+	if err := s.Reload(); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	mustAdd(t, s, Record{Key: testKey(2), Name: "anna"})
+	if r, _ := mustOpen(t, path).Lookup(testKey(1)); !r.Banned {
+		t.Error("the ban was lost after reload and save")
+	}
+}
+
+// A file created by hand after the store found none is also a change.
+func TestSaveRefusesWhenFileAppeared(t *testing.T) {
+	path := tempPath(t)
+	s := mustOpen(t, path) // no file yet
+	writeFile(t, path, keyHex(1)+"  ok  john\n")
+	if err := s.Add(Record{Key: testKey(2), Name: "anna"}); !errors.Is(err, ErrChanged) {
+		t.Fatalf("err = %v, want ErrChanged", err)
+	}
+}
