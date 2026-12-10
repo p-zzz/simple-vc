@@ -247,8 +247,9 @@ TEST_CASE("handshake: REJECT, junk and bad names") {
         h.on_datagram(srv.challenge(), t);
         h.on_datagram(srv.accept(only_packet(h)), t);
         auto real = srv.welcome(only_packet(h));
+        REQUIRE_FALSE(real.empty());
         auto forged = real;
-        forged.back() ^= 1;
+        if (!forged.empty()) forged.back() ^= 1;   // spelled out for GCC's bounds check
         h.on_datagram(forged, t);
         CHECK(h.state() == State::wait_welcome);
         h.on_datagram(real, t);

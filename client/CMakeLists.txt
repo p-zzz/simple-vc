@@ -6,7 +6,13 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-option(SVC_SANITIZE "Build with AddressSanitizer and UBSan (Linux only)" ON)
+# Without a build type, build what you would give to people: Release.
+# (Debug, with the sanitizers, is for development and the tests.)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Debug, Release, RelWithDebInfo or MinSizeRel" FORCE)
+endif()
+
+option(SVC_SANITIZE "AddressSanitizer and UBSan in Debug builds (Linux only)" ON)
 
 # Windows: link the C++ runtime statically (/MT), like the x64-windows-static
 # vcpkg libraries, so simple-vc.exe needs no DLLs.
@@ -21,9 +27,13 @@ if(MSVC)
 else()
   target_compile_options(svc_flags INTERFACE -Wall -Wextra -Wpedantic)
 endif()
+# Debug builds only: the sanitizers slow everything down and AddressSanitizer
+# keeps freed memory in quarantine (the process grows by hundreds of MB),
+# which is right for finding bugs and wrong for the app people use.
 if(SVC_SANITIZE AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  target_compile_options(svc_flags INTERFACE -fsanitize=address,undefined -fno-omit-frame-pointer)
-  target_link_options(svc_flags INTERFACE -fsanitize=address,undefined)
+  target_compile_options(svc_flags INTERFACE
+    "$<$<CONFIG:Debug>:-fsanitize=address$<COMMA>undefined;-fno-omit-frame-pointer>")
+  target_link_options(svc_flags INTERFACE "$<$<CONFIG:Debug>:-fsanitize=address$<COMMA>undefined>")
 endif()
 
 # ---- dependencies ----------------------------------------------------------

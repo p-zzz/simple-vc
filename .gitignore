@@ -1,5 +1,6 @@
 .directory
 client/build
+client/build-*
 server/dev
 server/voipd
 docs/deploy.md
