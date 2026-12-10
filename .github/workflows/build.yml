@@ -26,6 +26,29 @@ jobs:
       - name: Install packages
         run: |
           sudo apt-get update
+          # Some ubuntu-latest images (seen with 26.04) have no Ubuntu archive
+          # in their apt sources, only Microsoft's repository, so nothing can
+          # be installed. Add the archive when it is missing; a healthy image
+          # skips this.
+          if ! apt-cache show cmake > /dev/null 2>&1; then
+            echo "The Ubuntu archive is missing from the apt sources; adding it. Sources were:"
+            ls -l /etc/apt/sources.list /etc/apt/sources.list.d/ || true
+            . /etc/os-release
+            printf '%s\n' \
+              "Types: deb" \
+              "URIs: http://archive.ubuntu.com/ubuntu" \
+              "Suites: $VERSION_CODENAME $VERSION_CODENAME-updates" \
+              "Components: main universe" \
+              "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg" \
+              "" \
+              "Types: deb" \
+              "URIs: http://security.ubuntu.com/ubuntu" \
+              "Suites: $VERSION_CODENAME-security" \
+              "Components: main universe" \
+              "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg" \
+              | sudo tee /etc/apt/sources.list.d/ubuntu-archive.sources
+            sudo apt-get update
+          fi
           sudo apt-get install -y --no-install-recommends cmake g++ pkg-config libsodium-dev libopus-dev
 
       - uses: actions/setup-go@v6
