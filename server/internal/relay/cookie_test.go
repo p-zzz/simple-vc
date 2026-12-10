@@ -2,10 +2,13 @@ package relay
 
 import (
 	"bytes"
+	"net"
 	"net/netip"
 	"slices"
 	"testing"
 	"time"
+
+	"voip-server/internal/proto"
 )
 
 var (
@@ -127,4 +130,49 @@ func TestCookieCheckDoesNotModify(t *testing.T) {
 	if !bytes.Equal(cookie[:cap(cookie)][len(cookie):], make([]byte, cap(cookie)-len(cookie))) {
 		t.Fatal("Check wrote past the end of the cookie")
 	}
+}
+
+// An unverified address must never get back more bytes than it sent.
+// A CONNECT is answered with a CHALLENGE only if its cookie has the full
+// length; anything else is dropped without a reply.
+func TestConnectReplyIsNeverLarger(t *testing.T) {
+	s := newTestRelay(t)
+	s.cookies = newTestMaker(t)
+	s.limiter = newAttemptLimiter()
+	s.pending = newPendingTable()
+	conn, addr := listenLoopback(t)
+	msg1 := make([]byte, proto.Msg1Len)
+
+	for _, n := range []int{0, 1, CookieLen - 1, CookieLen + 1, 255} {
+		req, err := proto.AppendConnect(nil, make([]byte, n), msg1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.handleHandshake(Inbound{Data: req, From: addr})
+		if got, ok := readRaw(conn); ok {
+			t.Errorf("cookie of %d bytes: got a %d-byte reply, want none", n, len(got))
+		}
+	}
+
+	// a stale cookie of the right length gets a fresh CHALLENGE
+	stale := s.cookies.Make(addr, time.Now().Add(-time.Hour))
+	req, _ := proto.AppendConnect(nil, stale, msg1)
+	s.handleHandshake(Inbound{Data: req, From: addr})
+	got, ok := readRaw(conn)
+	if !ok || proto.Type(got[0]) != proto.TypeChallenge {
+		t.Fatalf("stale cookie: want a CHALLENGE, got %x (ok %v)", got, ok)
+	}
+	if len(got) > len(req) {
+		t.Errorf("stale cookie: sent %d bytes, got %d back", len(req), len(got))
+	}
+}
+
+func readRaw(conn *net.UDPConn) ([]byte, bool) {
+	buf := make([]byte, 2048)
+	conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	n, err := conn.Read(buf)
+	if err != nil {
+		return nil, false
+	}
+	return buf[:n], true
 }

@@ -121,6 +121,12 @@ func (s *Server) handleHandshake(in Inbound) {
 				log.Printf("error ParseConnect: %v", err)
 				return
 			}
+			// A CONNECT with a real cookie is longer than a CHALLENGE.
+			// Without one it can be shorter, so answering it would send
+			// an unverified address more than it sent: drop it.
+			if len(cookie) != CookieLen {
+				return
+			}
 			if !s.cookies.Check(cookie, in.From, time.Now()) {
 				s.sendChallenge(in.From)
 				return
