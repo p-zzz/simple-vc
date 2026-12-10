@@ -66,6 +66,11 @@ func Open(path string) (*Store, error) {
 		if name == "" {
 			return nil, fmt.Errorf("%s:%d: missing name", path, lineNo)
 		}
+		// the roster cannot carry a bad name, so refuse it here
+		if !ValidName(name) {
+			return nil, fmt.Errorf("%s:%d: bad name %q: at most %d bytes of UTF-8, no control characters",
+				path, lineNo, name, proto.MaxNameLen)
+		}
 		var banned bool
 		switch status {
 		case "ok":
