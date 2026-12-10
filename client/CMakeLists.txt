@@ -113,7 +113,10 @@ if(SVC_BUILD_APP)
     third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp
     third_party/imgui/backends/imgui_impl_glfw.cpp third_party/imgui/backends/imgui_impl_opengl3.cpp)
   target_include_directories(imgui PUBLIC third_party/imgui third_party/imgui/backends)
-  target_compile_definitions(imgui PUBLIC IMGUI_DISABLE_DEMO_WINDOWS)
+  # GLFW_INCLUDE_NONE: glfw3.h must not include the system <GL/gl.h>. Nothing
+  # here needs it (ImGui's backend has its own loader), and build machines
+  # without OpenGL development headers (CI containers) do not have it.
+  target_compile_definitions(imgui PUBLIC IMGUI_DISABLE_DEMO_WINDOWS GLFW_INCLUDE_NONE)
   target_link_libraries(imgui PUBLIC glfw ${CMAKE_DL_LIBS})
 
   # WIN32: a GUI application on Windows (no console window). It keeps main()

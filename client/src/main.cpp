@@ -32,7 +32,10 @@
 #include <vector>
 
 // We make the few GL calls ourselves (see Gl below): no system GL header.
-#define GLFW_INCLUDE_NONE
+// (CMake sets GLFW_INCLUDE_NONE for everything that uses the imgui target.)
+#ifndef GLFW_INCLUDE_NONE
+#  define GLFW_INCLUDE_NONE
+#endif
 #include <GLFW/glfw3.h>
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
