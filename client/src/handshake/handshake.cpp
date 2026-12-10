@@ -92,6 +92,11 @@ void Handshake::on_timer(Clock::time_point now) {
     }
     resends_++;
     sent_at_ = now;
+    // Only HELLO moves on: no reply to it may mean the address is dead. A
+    // later message is resent to the address that already answered.
+    if (state_ == State::wait_challenge && opt_.address_count > 1) {
+        address_ = (address_ + 1) % opt_.address_count;
+    }
     outgoing_.push_back(last_sent_);
 }
 

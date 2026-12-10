@@ -105,6 +105,8 @@ private:
     void handle_session_packet(std::span<const std::uint8_t> pkt, Clock::time_point now);
     void run_timers(Clock::time_point now);
     void flush_handshake_output();
+    // Opens the socket on addresses_[index] unless it is already open there.
+    void use_address(std::size_t index);
     void lose_connection(Clock::time_point now, const std::string& why);
     bool send_session(proto::Type type, std::span<const std::uint8_t> payload);
     std::optional<std::uint32_t> send_ping(Clock::time_point now);
@@ -114,6 +116,9 @@ private:
     Listener& listener_;
     ConnectOptions opt_;
     net::UdpSocket socket_;
+    std::vector<net::Address> addresses_;   // IPv4 first, then IPv6
+    std::optional<std::size_t> socket_address_;   // which one socket_ is open on
+    bool running_ = false;                  // between start() and stop()/failure
     Status status_ = Status::idle;
     std::string status_text_;
 

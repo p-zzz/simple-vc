@@ -1,0 +1,117 @@
+# Build and test the client on Ubuntu, Arch Linux and Windows, and upload the binaries.
+#
+# Linux jobs: a Debug build with AddressSanitizer and UBSan runs the unit
+# tests and scripts/e2e.sh (which builds the Go server and runs it on
+# 127.0.0.1 only), then a Release build without sanitizers is uploaded.
+# Windows job: libsodium and opus from vcpkg (client/vcpkg.json, triplet
+# x64-windows-static, so the .exe needs no DLLs), Release build, unit tests,
+# upload. The e2e script is bash-only and does not run on Windows.
+
+name: build
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  ubuntu:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake g++ pkg-config libsodium-dev libopus-dev
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: Build (Debug, sanitizers)
+        run: |
+          cmake -S client -B client/build -DCMAKE_BUILD_TYPE=Debug -DSVC_SANITIZE=ON
+          cmake --build client/build -j "$(nproc)"
+
+      - name: Unit tests
+        env:
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: client/build/svc_tests
+
+      - name: End-to-end tests against the real server (127.0.0.1)
+        run: scripts/e2e.sh
+
+      - name: Build (Release)
+        run: |
+          cmake -S client -B client/build-release -DCMAKE_BUILD_TYPE=Release -DSVC_SANITIZE=OFF
+          cmake --build client/build-release -j "$(nproc)" --target svc_cli
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: simple-vc-linux-ubuntu-x86_64
+          path: client/build-release/svc_cli
+          if-no-files-found: error
+
+  arch:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Install packages
+        run: |
+          pacman -Syu --noconfirm --needed base-devel cmake pkgconf libsodium opus go git
+
+      - uses: actions/checkout@v4
+
+      - name: Build (Debug, sanitizers)
+        run: |
+          cmake -S client -B client/build -DCMAKE_BUILD_TYPE=Debug -DSVC_SANITIZE=ON
+          cmake --build client/build -j "$(nproc)"
+
+      - name: Unit tests
+        env:
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: client/build/svc_tests
+
+      - name: End-to-end tests against the real server (127.0.0.1)
+        run: scripts/e2e.sh
+
+      - name: Build (Release)
+        run: |
+          cmake -S client -B client/build-release -DCMAKE_BUILD_TYPE=Release -DSVC_SANITIZE=OFF
+          cmake --build client/build-release -j "$(nproc)" --target svc_cli
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: simple-vc-linux-arch-x86_64
+          path: client/build-release/svc_cli
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure (vcpkg, x64-windows-static)
+        shell: pwsh
+        run: >
+          cmake -S client -B client/build -A x64
+          -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+          -DVCPKG_TARGET_TRIPLET=x64-windows-static
+          -DSVC_SANITIZE=OFF
+
+      - name: Build (Release)
+        run: cmake --build client/build --config Release
+
+      - name: Unit tests
+        run: client/build/Release/svc_tests.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: simple-vc-windows-x86_64
+          path: client/build/Release/svc_cli.exe
+          if-no-files-found: error

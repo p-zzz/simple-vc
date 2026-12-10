@@ -1,0 +1,9 @@
+{
+  "name": "simple-vc-client",
+  "version-string": "0.1.0",
+  "description": "Windows dependencies of the simple-vc client (Linux uses the system packages).",
+  "dependencies": [
+    "libsodium",
+    "opus"
+  ]
+}

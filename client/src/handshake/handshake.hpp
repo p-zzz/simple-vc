@@ -38,6 +38,9 @@ struct Options {
     std::optional<noise::Key> pinned_server;  // set: the server must have this key
     proto::Mode mode = proto::Mode::connect;  // enroll: first time on this server
     std::string name;                         // enroll only
+    // How many server addresses the name resolved to. With more than one,
+    // every HELLO resend goes to the next address (see address()).
+    std::size_t address_count = 1;
 };
 
 enum class State { idle, wait_challenge, need_password_key, wait_accept, wait_welcome, done, failed };
@@ -75,6 +78,14 @@ public:
     // Packets to send now, oldest first. Clears the list.
     std::vector<noise::Bytes> take_outgoing();
 
+    // Index (0 to address_count - 1) of the server address the packets from
+    // take_outgoing() must go to. It starts at 0 and moves on by one with
+    // every HELLO resend, wrapping around, so a dead address (an IPv6 route
+    // that goes nowhere, an old DNS entry) does not use up all the tries.
+    // Once a CHALLENGE came back it never changes again: the cookie is bound
+    // to the address that answered.
+    std::size_t address() const { return address_; }
+
     const proto::Salt& salt() const { return salt_; }
     Failure failure() const { return failure_; }
     std::uint8_t reject_reason() const { return reject_reason_; }
@@ -106,6 +117,7 @@ private:
     noise::Bytes last_sent_;             // what a resend repeats
     Clock::time_point sent_at_{};
     int resends_ = 0;
+    std::size_t address_ = 0;
     std::vector<noise::Bytes> outgoing_;
 
     Result result_;

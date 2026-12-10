@@ -1,6 +1,7 @@
 #include "app/connection.hpp"
 
 #include <algorithm>
+#include <thread>
 
 #include <sodium.h>
 
@@ -56,7 +57,9 @@ bool Connection::start(ConnectOptions options, std::string& error) {
         }
     }
     opt_ = std::move(options);
-    if (!socket_.open(opt_.host, opt_.port, error)) return false;
+    addresses_ = net::resolve(opt_.host, opt_.port, error);
+    if (addresses_.empty()) return false;
+    running_ = true;
 
     ever_connected_ = false;
     try_again_count_ = 0;
@@ -73,31 +76,71 @@ void Connection::begin_handshake(Clock::time_point now) {
     // the old session is thrown away, never continued.
     session_.reset();
     retry_at_.reset();
+    if (ever_connected_) {
+        // A home server's address may have changed (dynamic DNS): look again.
+        // If the lookup fails now, keep the old list and try with that.
+        std::string ignored;
+        auto fresh = net::resolve(opt_.host, opt_.port, ignored);
+        if (!fresh.empty()) {
+            addresses_ = std::move(fresh);
+            socket_.close();
+            socket_address_.reset();
+        }
+    }
     handshake::Options ho;
     ho.identity = opt_.identity;
     ho.pinned_server = opt_.pinned_server;
     ho.mode = opt_.mode;
     ho.name = opt_.name;
+    ho.address_count = addresses_.size();
     hs_ = std::make_unique<handshake::Handshake>(std::move(ho));
     set_status(ever_connected_ ? Status::reconnecting : Status::connecting,
-               ever_connected_ ? "reconnecting to " + socket_.peer_text() : "connecting to " + socket_.peer_text());
+               (ever_connected_ ? "reconnecting to " : "connecting to ") + opt_.host);
     hs_->start(now);
     flush_handshake_output();
     if (hs_->state() == handshake::State::failed) handshake_failed(now);
 }
 
+void Connection::use_address(std::size_t index) {
+    if (socket_address_ == index && socket_.is_open()) return;
+    // A connected UDP socket only hears from its own peer, so a late reply
+    // from the previous address is ignored from now on; it would be useless
+    // anyway, since the handshake moved on.
+    std::string ignored;
+    socket_address_ = index;
+    if (!socket_.open(addresses_[index], ignored)) socket_.close();
+}
+
 void Connection::flush_handshake_output() {
-    for (const auto& pkt : hs_->take_outgoing()) socket_.send(pkt);
+    auto out = hs_->take_outgoing();
+    if (out.empty()) return;
+    use_address(hs_->address());
+    // If this address cannot even be opened (no IPv6 here), the send fails
+    // and the next HELLO resend moves on to the next address.
+    for (const auto& pkt : out) socket_.send(pkt);
 }
 
 void Connection::poll(std::chrono::milliseconds max_wait) {
-    if (!socket_.is_open()) return;
+    if (!running_) {
+        // Nothing to do, but the caller asked to wait: do so without spinning.
+        std::this_thread::sleep_for(max_wait);
+        return;
+    }
     auto now = Clock::now();
     run_timers(now);
-    if (!socket_.is_open()) return;
+    if (!running_) return;
 
-    auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(next_deadline(now) - now);
+    // Round up: rounding down would wake up just before the deadline, find
+    // nothing to do and poll again with a zero timeout: a busy loop.
+    auto wait = std::chrono::ceil<std::chrono::milliseconds>(next_deadline(now) - now);
     wait = std::clamp(wait, std::chrono::milliseconds(0), max_wait);
+    if (!socket_.is_open()) {
+        // No usable socket right now (an address that could not be opened):
+        // wait for the next timer, which moves to the next address.
+        std::this_thread::sleep_for(wait);
+        run_timers(Clock::now());
+        return;
+    }
 
     // Block until a datagram or the deadline, then read everything that is
     // already waiting without blocking again.
@@ -105,7 +148,7 @@ void Connection::poll(std::chrono::milliseconds max_wait) {
     auto r = socket_.recv(rx_, len, wait);
     while (r == net::UdpSocket::Recv::got) {
         handle_datagram(std::span(rx_.data(), len), Clock::now());
-        if (!socket_.is_open()) return;
+        if (!running_ || !socket_.is_open()) return;
         r = socket_.recv(rx_, len, std::chrono::milliseconds(0));
     }
     run_timers(Clock::now());
@@ -169,6 +212,7 @@ void Connection::handle_datagram(std::span<const std::uint8_t> pkt, Clock::time_
                     hs_.reset();
                     set_status(Status::failed, "not enough memory for the password check");
                     socket_.close();
+                    running_ = false;
                     return;
                 }
                 kpw_cache_.emplace(salt, *kpw);
@@ -237,6 +281,7 @@ void Connection::handshake_failed(Clock::time_point now) {
     std::string text = failure_ == handshake::Failure::rejected ? proto::reason_text(reject_reason_)
                                                                 : handshake::failure_text(failure_);
     socket_.close();
+    running_ = false;
     wipe_password();
     set_status(Status::failed, text);
 }
@@ -329,6 +374,8 @@ void Connection::stop() {
     hs_.reset();
     retry_at_.reset();
     socket_.close();
+    socket_address_.reset();
+    running_ = false;
     wipe_password();
     roster_.clear();
     if (status_ != Status::idle && status_ != Status::failed) set_status(Status::idle, "disconnected");

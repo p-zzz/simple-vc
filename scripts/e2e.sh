@@ -178,6 +178,42 @@ if ! grep -q "^voice" "$TMP/carol.out"; then pass "carol (room 2) hears nothing"
 if ! grep -q "^voice" "$TMP/alice.out"; then pass "alice hears no echo of herself"; else fail "alice hears no echo of herself" "$TMP/alice.out"; fi
 
 # ---------------------------------------------------------------------------
+echo "== audio through the real pipeline, on the null backend (no hardware)"
+# alice's "microphone" plays a 400 Hz tone for 100 frames; the voice gate,
+# Opus, the relay, bob's jitter buffer and decoder do the rest.
+cli bob --null-audio login room 3 listen 4.5 bye > "$TMP/bob.out" 2>&1 &
+BOB=$!
+sleep 0.8
+cli alice --null-audio login room 3 talk 100 wait 0.3 bye > "$TMP/alice.out" 2>&1
+wait $BOB
+SENT="$(sed -n 's/^sent-audio frames=\([0-9]*\) ends=\([0-9]*\)/\1 \2/p' "$TMP/alice.out")"
+STATS="$(grep '^audio-stats' "$TMP/bob.out")"
+stat() { sed -n "s/.* $1=\([-0-9.]*\).*/\1/p" <<< "$STATS"; }
+read -r SENT_FRAMES SENT_ENDS <<< "$SENT"
+if [[ -n "$SENT" && "$SENT_FRAMES" -ge 100 && "$SENT_ENDS" -eq 1 ]]; then
+    pass "the tone opens the voice gate: $SENT_FRAMES frames (100 + the 300 ms hold), then one END"
+else
+    fail "the tone opens the voice gate, then one END" "$TMP/alice.out"
+fi
+if [[ -n "$STATS" && "$(stat received)" -eq $((SENT_FRAMES + 1)) && "$(stat decoded)" -eq "$SENT_FRAMES" ]]; then
+    pass "bob receives and decodes every frame ($(stat decoded); $(stat concealed) concealed while the buffer refilled)"
+else
+    fail "bob receives and decodes every frame" "$TMP/bob.out"
+fi
+if [[ "$(stat order_errors)" == "0" && "$(stat late)" == "0" && "$(stat decode_errors)" == "0" ]]; then
+    pass "frames leave the jitter buffer in order, none late, none broken"
+else
+    fail "frames leave the jitter buffer in order, none late, none broken" "$TMP/bob.out"
+fi
+if [[ "$(stat ends)" == "1" && "$(stat lost_ends)" == "0" ]]; then pass "END flushes the talk"; else fail "END flushes the talk" "$TMP/bob.out"; fi
+FREQ="$(stat freq_hz)"; RMS="$(stat rms_db)"
+if awk -v f="$FREQ" -v r="$RMS" 'BEGIN { exit !(f > 380 && f < 420 && r > -17 && r < -10) }'; then
+    pass "bob hears the tone: ${FREQ} Hz at ${RMS} dBFS (sent: 400 Hz at -13.5 dBFS)"
+else
+    fail "bob hears the tone (400 Hz, about -13.5 dBFS)" "$TMP/bob.out"
+fi
+
+# ---------------------------------------------------------------------------
 if [[ $FAST -eq 0 ]]; then
     echo "== reconnect after 10 s of silence (takes about 30 s)"
     cli alice login wait 28 ping bye > "$TMP/out" 2>&1 &

@@ -9,6 +9,7 @@
 
 #include "crypto/auth.hpp"
 #include "handshake/handshake.hpp"
+#include "net/udp_socket.hpp"
 #include "proto/bytes.hpp"
 
 using namespace std::chrono_literals;
@@ -253,4 +254,78 @@ TEST_CASE("handshake: REJECT, junk and bad names") {
         h.on_datagram(real, t);
         CHECK(h.state() == State::done);
     }
+}
+
+TEST_CASE("handshake: HELLO resends rotate through the server addresses") {
+    FakeServer srv;
+    auto me = noise::Keypair::generate();
+    handshake::Options o{me, std::nullopt, proto::Mode::connect, ""};
+    o.address_count = 3;   // say: two IPv4 addresses and one IPv6
+    handshake::Handshake h(o);
+    auto t = Clock::time_point{} + 100s;
+
+    h.start(t);
+    CHECK(h.address() == 0);   // the first HELLO goes to the first (IPv4) address
+    auto hello = only_packet(h);
+
+    // No reply: every resend goes to the next address, and wraps around.
+    std::vector<std::size_t> seen;
+    for (int i = 0; i < 4; i++) {
+        t += 1s;
+        h.on_timer(t);
+        CHECK(only_packet(h) == hello);
+        seen.push_back(h.address());
+    }
+    CHECK(seen == std::vector<std::size_t>{1, 2, 0, 1});
+
+    // Address 1 answers: from now on everything goes there, also resends.
+    h.on_datagram(srv.challenge(), t);
+    auto connect = only_packet(h);
+    CHECK(h.address() == 1);
+    t += 1s;
+    h.on_timer(t);
+    CHECK(only_packet(h) == connect);
+    CHECK(h.address() == 1);
+
+    h.on_datagram(srv.accept(connect), t);
+    auto finish = only_packet(h);
+    t += 1s;
+    h.on_timer(t);
+    CHECK(only_packet(h) == finish);
+    CHECK(h.address() == 1);
+    h.on_datagram(srv.welcome(finish), t);
+    CHECK(h.state() == State::done);
+    CHECK(h.address() == 1);
+}
+
+TEST_CASE("handshake: one address never rotates, and the resend limit is the same") {
+    auto me = noise::Keypair::generate();
+    handshake::Handshake h({me, std::nullopt, proto::Mode::connect, ""});
+    auto t = Clock::time_point{} + 100s;
+    h.start(t);
+    h.take_outgoing();
+    for (int i = 0; i < handshake::max_resends; i++) {
+        t += 1s;
+        h.on_timer(t);
+        CHECK(h.take_outgoing().size() == 1);
+        CHECK(h.address() == 0);
+    }
+    t += 1s;
+    h.on_timer(t);
+    CHECK(h.failure() == handshake::Failure::timeout);
+}
+
+TEST_CASE("address order: IPv4 first, then IPv6, otherwise as given") {
+    auto addr = [](const char* text, bool v6) {
+        net::Address a;
+        a.text = text;
+        a.ipv6 = v6;
+        return a;
+    };
+    std::vector<net::Address> list = {addr("[::1]", true), addr("10.0.0.1", false), addr("[fe80::1]", true),
+                                      addr("10.0.0.2", false)};
+    net::order_ipv4_first(list);
+    std::vector<std::string> texts;
+    for (const auto& a : list) texts.push_back(a.text);
+    CHECK(texts == std::vector<std::string>{"10.0.0.1", "10.0.0.2", "[::1]", "[fe80::1]"});
 }

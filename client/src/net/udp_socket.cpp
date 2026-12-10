@@ -1,5 +1,7 @@
 #include "net/udp_socket.hpp"
 
+#include <algorithm>
+#include <cstring>
 #include <utility>
 
 #ifdef _WIN32
@@ -11,6 +13,7 @@
 #  endif
 #  include <winsock2.h>
 #  include <ws2tcpip.h>
+#  include <mstcpip.h>   // SIO_UDP_CONNRESET
 #else
 #  include <arpa/inet.h>
 #  include <cerrno>
@@ -97,16 +100,26 @@ void UdpSocket::close() {
     fd_ = invalid;
 }
 
-bool UdpSocket::open(const std::string& host, std::uint16_t port, std::string& error) {
-    close();
+static bool winsock_ok(std::string& error) {
 #ifdef _WIN32
     if (!winsock_ready()) {
         error = "could not start Winsock";
         return false;
     }
 #endif
+    (void)error;
+    return true;
+}
+
+void order_ipv4_first(std::vector<Address>& list) {
+    std::stable_partition(list.begin(), list.end(), [](const Address& a) { return !a.ipv6; });
+}
+
+std::vector<Address> resolve(const std::string& host, std::uint16_t port, std::string& error) {
+    std::vector<Address> out;
+    if (!winsock_ok(error)) return out;
     addrinfo hints{};
-    hints.ai_family   = AF_UNSPEC;   // IPv4 or IPv6, whatever the name gives
+    hints.ai_family   = AF_UNSPEC;   // IPv4 and IPv6, whatever the name gives
     hints.ai_socktype = SOCK_DGRAM;
     hints.ai_protocol = IPPROTO_UDP;
     addrinfo* list = nullptr;
@@ -118,39 +131,64 @@ bool UdpSocket::open(const std::string& host, std::uint16_t port, std::string& e
 #else
         error = "cannot resolve " + host + ": " + gai_strerror(rc);
 #endif
-        return false;
+        return out;
     }
-
-    error = "no usable address for " + host;
     for (addrinfo* ai = list; ai != nullptr; ai = ai->ai_next) {
-#ifdef _WIN32
-        SOCKET s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
-        if (s == INVALID_SOCKET) continue;
-        if (connect(s, ai->ai_addr, static_cast<int>(ai->ai_addrlen)) != 0) {
-            closesocket(s);
-            continue;
-        }
-        // Without this, an ICMP "port unreachable" makes later recv calls fail
-        // with WSAECONNRESET on Windows.
-        BOOL off = FALSE;
-        DWORD ignored = 0;
-        WSAIoctl(s, SIO_UDP_CONNRESET, &off, sizeof off, nullptr, 0, &ignored, nullptr, nullptr);
-        fd_ = static_cast<Handle>(s);
-#else
-        int s = ::socket(ai->ai_family, ai->ai_socktype | SOCK_CLOEXEC, ai->ai_protocol);
-        if (s < 0) continue;
-        if (::connect(s, ai->ai_addr, ai->ai_addrlen) != 0) {
-            ::close(s);
-            continue;
-        }
-        fd_ = s;
-#endif
-        peer_text_ = address_text(ai->ai_addr, static_cast<SockLen>(ai->ai_addrlen));
-        error.clear();
-        break;
+        if (ai->ai_family != AF_INET && ai->ai_family != AF_INET6) continue;
+        Address a;
+        if (ai->ai_addrlen > a.raw.size()) continue;
+        a.len = static_cast<std::size_t>(ai->ai_addrlen);
+        std::memcpy(a.raw.data(), ai->ai_addr, a.len);
+        a.ipv6 = ai->ai_family == AF_INET6;
+        a.text = address_text(ai->ai_addr, static_cast<SockLen>(ai->ai_addrlen));
+        bool dup = std::any_of(out.begin(), out.end(), [&](const Address& b) {
+            return b.len == a.len && std::memcmp(b.raw.data(), a.raw.data(), a.len) == 0;
+        });
+        if (!dup) out.push_back(std::move(a));
     }
     freeaddrinfo(list);
-    return is_open();
+    order_ipv4_first(out);
+    if (out.empty()) error = "no IPv4 or IPv6 address for " + host;
+    return out;
+}
+
+bool UdpSocket::open(const Address& address, std::string& error) {
+    close();
+    if (!winsock_ok(error)) return false;
+    const auto* sa = reinterpret_cast<const sockaddr*>(address.raw.data());
+    int family = address.ipv6 ? AF_INET6 : AF_INET;
+#ifdef _WIN32
+    SOCKET s = socket(family, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) {
+        error = "cannot open a socket for " + address.text;
+        return false;
+    }
+    if (connect(s, sa, static_cast<int>(address.len)) != 0) {
+        closesocket(s);
+        error = "cannot reach " + address.text;
+        return false;
+    }
+    // Without this, an ICMP "port unreachable" makes later recv calls fail
+    // with WSAECONNRESET on Windows.
+    BOOL off = FALSE;
+    DWORD ignored = 0;
+    WSAIoctl(s, SIO_UDP_CONNRESET, &off, sizeof off, nullptr, 0, &ignored, nullptr, nullptr);
+    fd_ = static_cast<Handle>(s);
+#else
+    int s = ::socket(family, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP);
+    if (s < 0) {
+        error = "cannot open a socket for " + address.text;
+        return false;
+    }
+    if (::connect(s, sa, static_cast<socklen_t>(address.len)) != 0) {
+        ::close(s);
+        error = "cannot reach " + address.text;   // for example: no IPv6 route
+        return false;
+    }
+    fd_ = s;
+#endif
+    peer_text_ = address.text;
+    return true;
 }
 
 bool UdpSocket::send(std::span<const std::uint8_t> data) {

@@ -101,6 +101,5 @@ std::size_t write_ping(std::span<std::uint8_t> dst, const Ping& p);
 
 bool is_valid_utf8(std::span<const std::uint8_t> bytes);
 [[nodiscard]] Error parse_roster(std::span<const std::uint8_t> payload, std::vector<RosterEntry>& r);
-std::size_t append_roster(std::span<std::uint8_t> dst, const std::vector<RosterEntry>& r);
 
 }   // namespace proto

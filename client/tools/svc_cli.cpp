@@ -1,7 +1,7 @@
 // svc_cli: a headless simple-vc client for tests and debugging.
 //
 //   svc_cli --server HOST:PORT [--config-dir DIR] [--name NAME]
-//           [--password-file FILE] [--seq-start N] COMMAND...
+//           [--password-file FILE] [--seq-start N] [--null-audio | --audio] COMMAND...
 //
 // The commands run in order on one connection:
 //
@@ -12,6 +12,8 @@
 //   room N      move to room N (sends a PING at once)
 //   talk N      send N VOICE frames, one every 20 ms; the last one has END
 //   listen S    print every VOICE frame that arrives in the next S seconds
+//   mute        stop sending VOICE (one END if talking); PINGs go on
+//   unmute
 //   wait S      keep the connection alive for S seconds (PINGs go on)
 //   bye         send BYE and close
 //   forget      forget the pinned key of this server (after "identity changed")
@@ -26,8 +28,18 @@
 //   error identity_changed: ...
 // Exit code: 0 when every command worked, 1 when one failed, 2 for bad usage.
 //
-// Phase 1 sends made-up bytes as the "Opus" part, so the relay can be checked
-// byte for byte. Real audio (--null-audio) comes in phase 2.
+// Without an audio option, VOICE carries made-up bytes instead of Opus, so
+// the relay can be checked byte for byte.
+//
+// --null-audio runs the real audio path on miniaudio's null backend (no
+// hardware): microphone, voice gate, Opus, jitter buffer, decoder, mixer.
+// "talk N" then turns on a 400 Hz test tone as the microphone until N frames
+// were sent, and turns it off; the voice gate closes after its 300 ms hold
+// and sends END. "listen S" prints what the receiving side decoded:
+//   audio-stats received=... decoded=... concealed=... late=... ends=...
+//               order_errors=... rms_db=... freq_hz=...
+// --audio does the same with the real default devices ("talk N" then just
+// runs for N frames and the microphone decides), for checks by hand.
 
 #include <algorithm>
 #include <charconv>
@@ -44,6 +56,7 @@
 
 #include "app/connection.hpp"
 #include "app/files.hpp"
+#include "audio/engine.hpp"
 #include "proto/name.hpp"
 
 namespace {
@@ -58,6 +71,7 @@ struct Args {
     std::string name;
     std::optional<std::string> password_file;
     std::uint16_t seq_start = 0;
+    std::optional<audio::Backend> audio;
     std::vector<std::string> commands;
 };
 
@@ -65,8 +79,9 @@ int usage(const char* why) {
     std::fprintf(stderr,
                  "svc_cli: %s\n"
                  "usage: svc_cli --server HOST:PORT [--config-dir DIR] [--name NAME]\n"
-                 "               [--password-file FILE] [--seq-start N] COMMAND...\n"
-                 "commands: enroll | login | ping | roster | room N | talk N | listen S | wait S | bye | forget\n",
+                 "               [--password-file FILE] [--seq-start N] [--null-audio | --audio] COMMAND...\n"
+                 "commands: enroll | login | ping | roster | room N | talk N | listen S | wait S |\n"
+                 "          mute | unmute | bye | forget\n",
                  why);
     return 2;
 }
@@ -115,6 +130,8 @@ class Printer : public app::Listener {
 public:
     explicit Printer(bool& listening) : listening_(listening) {}
 
+    audio::Engine* engine = nullptr;   // set when audio runs
+
     void on_status(app::Status s, const std::string& text) override {
         std::printf("status %s: %s\n", app::status_name(s), text.c_str());
         std::fflush(stdout);
@@ -123,6 +140,10 @@ public:
         connected_count++;
         last_enrolled = enrolled;
         server_key = key;
+        if (engine) {
+            engine->forget_speakers();   // ids are given out anew
+            engine->set_max_bitrate(w.max_bitrate);
+        }
         std::printf("ok %s id=%u max_bitrate=%u max_clients=%u rooms=%u\n", enrolled ? "enrolled" : "connected",
                     w.id, w.max_bitrate, w.max_clients, w.rooms);
         std::fflush(stdout);
@@ -141,6 +162,10 @@ public:
         std::fflush(stdout);
     }
     void on_voice(std::uint16_t speaker, const proto::Voice& v) override {
+        if (engine) {
+            engine->on_voice(speaker, v, Clock::now());
+            return;
+        }
         if (!listening_) return;
         std::printf("voice from=%u seq=%u flags=%02x data=%s\n", speaker, v.seq, v.flags, hex(v.opus).c_str());
         std::fflush(stdout);
@@ -157,12 +182,30 @@ private:
     bool& listening_;
 };
 
+// Hands the engine's frames to the connection.
+class ConnectionSink : public audio::VoiceSink {
+public:
+    explicit ConnectionSink(app::Connection& c) : conn_(c) {}
+    bool send_voice(std::uint16_t seq, std::uint8_t flags, std::span<const std::uint8_t> opus) override {
+        return conn_.send_voice(seq, flags, opus);
+    }
+
+private:
+    app::Connection& conn_;
+};
+
 class Cli {
 public:
-    explicit Cli(Args args) : args_(std::move(args)), printer_(listening_), conn_(printer_) {}
+    explicit Cli(Args args) : args_(std::move(args)), printer_(listening_), conn_(printer_), sink_(conn_) {}
 
     int run() {
         if (args_.config_dir.empty()) args_.config_dir = app::default_config_dir();
+        if (args_.audio) {
+            std::string err, warning;
+            if (!engine_.start(*args_.audio, err, warning)) return fail("error audio:", err);
+            if (!warning.empty()) std::fprintf(stderr, "warning: %s\n", warning.c_str());
+            printer_.engine = &engine_;
+        }
         server_id_ = app::server_id(args_.host, args_.port);
         std::string err;
         if (!servers_.load(args_.config_dir, err)) return fail("error", err);
@@ -182,6 +225,10 @@ public:
             else if (cmd == "ping") rc = ping();
             else if (cmd == "roster") rc = roster();
             else if (cmd == "bye") rc = bye();
+            else if (cmd == "mute" || cmd == "unmute") {
+                engine_.set_muted(cmd == "mute");
+                std::printf("ok %s\n", cmd.c_str());
+            }
             else if (cmd == "forget") rc = forget();
             else if (cmd == "room") {
                 unsigned room = 0;
@@ -197,6 +244,7 @@ public:
                 listening_ = cmd == "listen";
                 rc = pump_for(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::duration<double>(secs)));
                 listening_ = false;
+                if (rc == 0 && cmd == "listen" && args_.audio) print_audio_stats();
             } else {
                 return usage(("unknown command " + cmd).c_str());
             }
@@ -280,9 +328,30 @@ private:
         while (!stop()) {
             auto now = Clock::now();
             if (now >= end) return false;
-            conn_.poll(std::chrono::duration_cast<std::chrono::milliseconds>(end - now) + 1ms);
+            // Rounded up, never down: see Connection::poll.
+            auto wait = std::chrono::ceil<std::chrono::milliseconds>(end - now);
+            // With audio, the engine needs a turn every 10 or 20 ms.
+            if (args_.audio) wait = std::min(wait, std::chrono::ceil<std::chrono::milliseconds>(next_tick_ - now));
+            conn_.poll(std::max(wait, 0ms));
+            if (args_.audio && Clock::now() >= next_tick_) {
+                engine_.tick(connected() ? &sink_ : nullptr, Clock::now());
+                next_tick_ = Clock::now() + engine_.tick_interval();
+            }
         }
         return true;
+    }
+
+    void print_audio_stats() {
+        auto st = engine_.stats();
+        std::printf("audio-stats received=%llu decoded=%llu concealed=%llu late=%llu ends=%llu lost_ends=%llu "
+                    "order_errors=%llu decode_errors=%llu rms_db=%.1f freq_hz=%.1f sent=%llu talks_ended=%llu\n",
+                    static_cast<unsigned long long>(st.jitter.pushed), static_cast<unsigned long long>(st.decoded),
+                    static_cast<unsigned long long>(st.jitter.concealed), static_cast<unsigned long long>(st.jitter.late),
+                    static_cast<unsigned long long>(st.jitter.ends), static_cast<unsigned long long>(st.jitter.lost_ends),
+                    static_cast<unsigned long long>(st.order_errors), static_cast<unsigned long long>(st.decode_errors),
+                    st.decoded_rms_db, st.decoded_freq_hz, static_cast<unsigned long long>(st.frames_sent),
+                    static_cast<unsigned long long>(st.talks_ended));
+        std::fflush(stdout);
     }
 
     int pump_for(std::chrono::milliseconds d) {
@@ -319,6 +388,7 @@ private:
 
     int talk(int frames) {
         if (!connected()) return need_connection();
+        if (args_.audio) return talk_audio(frames);
         auto next = Clock::now();
         for (int i = 0; i < frames; i++) {
             pump_until(next, [] { return false; });
@@ -329,6 +399,30 @@ private:
             std::printf("sent seq=%u flags=%02x data=%s\n", seq, flags, hex(data).c_str());
             next += 20ms;
         }
+        std::fflush(stdout);
+        return 0;
+    }
+
+    // The real audio path: the test tone (null backend) or the real
+    // microphone (--audio) goes through the voice gate and Opus.
+    int talk_audio(int frames) {
+        auto before = engine_.stats();
+        if (*args_.audio == audio::Backend::null_test) {
+            engine_.set_test_tone(true);
+            bool ok = pump_until(Clock::now() + std::chrono::milliseconds(20 * frames + 2000), [&] {
+                return engine_.stats().frames_sent >= before.frames_sent + static_cast<std::uint64_t>(frames);
+            });
+            engine_.set_test_tone(false);
+            if (!ok) return fail("error", "the test tone did not open the voice gate");
+            // The gate holds for 300 ms, then sends END.
+            pump_until(Clock::now() + 2s, [&] { return !engine_.talking(); });
+        } else {
+            pump_until(Clock::now() + std::chrono::milliseconds(20 * frames), [] { return false; });
+        }
+        auto after = engine_.stats();
+        std::printf("sent-audio frames=%llu ends=%llu\n",
+                    static_cast<unsigned long long>(after.frames_sent - before.frames_sent),
+                    static_cast<unsigned long long>(after.talks_ended - before.talks_ended));
         std::fflush(stdout);
         return 0;
     }
@@ -352,6 +446,9 @@ private:
     bool listening_ = false;
     Printer printer_;
     app::Connection conn_;
+    ConnectionSink sink_;
+    audio::Engine engine_;   // only started with --null-audio or --audio
+    Clock::time_point next_tick_{};
     app::ServerList servers_;
     std::string server_id_;
     std::uint16_t seq_ = args_.seq_start;
@@ -390,6 +487,10 @@ int main(int argc, char** argv) {
         } else if (s == "--seq-start") {
             auto v = value();
             if (!v || !parse_number(*v, a.seq_start)) return usage("--seq-start needs a number 0-65535");
+        } else if (s == "--null-audio") {
+            a.audio = audio::Backend::null_test;
+        } else if (s == "--audio") {
+            a.audio = audio::Backend::system;
         } else if (s.starts_with("--")) {
             return usage(("unknown option " + s).c_str());
         } else {
