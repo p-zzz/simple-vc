@@ -14,11 +14,15 @@ namespace audio {
 class DcBlocker {
 public:
     void process(std::span<float> frame);
-    void reset() { x1_ = 0; y1_ = 0; }
+    void reset() { x1_ = 0; y1_ = 0; primed_ = false; }
 
 private:
     float x1_ = 0;
     float y1_ = 0;
+    // Starts from the first sample, not from zero: otherwise a large offset
+    // would look like a loud sound for the first fraction of a second, and
+    // open the voice gate right after connecting.
+    bool primed_ = false;
 };
 
 // Root mean square level in dB relative to full scale (0 dBFS = a full-scale

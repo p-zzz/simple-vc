@@ -6,6 +6,10 @@ namespace audio {
 
 void DcBlocker::process(std::span<float> frame) {
     constexpr float r = 0.995f;
+    if (!primed_ && !frame.empty()) {
+        x1_ = frame[0];
+        primed_ = true;
+    }
     for (float& x : frame) {
         float y = x - x1_ + r * y1_;
         x1_ = x;

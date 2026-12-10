@@ -326,9 +326,10 @@ TEST_CASE("engine: a microphone with a DC offset does not open the gate") {
         e.on_capture(offset.data(), offset.size());
         e.tick(&net, t);
     }
-    // The first frames may pass while the filter settles; after that, quiet.
+    // The filter starts at the first sample, so even the first frames are quiet.
     CHECK(e.input_level_db() < -60.0f);
     CHECK_FALSE(e.talking());
+    CHECK(net.frames.empty());   // not even a blip at the start
     auto c = e.take_input_check();
     CHECK(c.frames == 100);
     CHECK(c.dc == doctest::Approx(0.2));
