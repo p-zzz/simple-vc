@@ -185,7 +185,11 @@ TEST_CASE("engine: microphone to VOICE to speakers, without hardware") {
         talker.tick(&net, t);
     }
     CHECK_FALSE(talker.talking());
-    REQUIRE(net.frames.size() == 50 + audio::VoiceGate::hold_frames + 1);
+    // 50 tone frames, the hold, one END. The tone stops dead (to exact
+    // zero), so the DC blocker's short decay can keep one more frame above
+    // the threshold before the hold starts.
+    REQUIRE(net.frames.size() >= 50 + audio::VoiceGate::hold_frames + 1);
+    REQUIRE(net.frames.size() <= 50 + audio::VoiceGate::hold_frames + 2);
     for (std::size_t i = 1; i < net.frames.size(); i++) {
         CHECK(net.frames[i].seq == static_cast<std::uint16_t>(net.frames[0].seq + i));
     }
@@ -209,7 +213,7 @@ TEST_CASE("engine: microphone to VOICE to speakers, without hardware") {
     }
     for (int i = 0; i < 50; i++) play_10ms();
     auto st = listener.stats();
-    CHECK(st.decoded == 65);
+    CHECK(st.decoded == net.frames.size() - 1);   // all but the END
     CHECK(st.order_errors == 0);
     CHECK(st.jitter.concealed == 0);
     CHECK(st.jitter.ends == 1);
@@ -286,4 +290,47 @@ TEST_CASE("engine: per-person volume and mute are applied in the mix") {
     CHECK(quieter == doctest::Approx(normal * 0.1).epsilon(0.15));
     listener.set_speaker_volume(5, 0, true);
     CHECK(play_peak(5) == 0.0);
+}
+
+TEST_CASE("DC blocker: removes an offset, keeps the voice band") {
+    audio::DcBlocker dc;
+    // A tone of -13.5 dBFS riding on an offset of 0.25.
+    std::vector<float> f;
+    double after = 0;
+    for (int frame = 0; frame < 50; frame++) {
+        f = sine(960, 400, 0.3f, static_cast<std::size_t>(frame) * 960);
+        for (float& x : f) x += 0.25f;
+        if (frame == 0) CHECK(audio::rms_dbfs(f) > -10.0f);   // the offset dominates the level
+        dc.process(f);
+        after = audio::rms_dbfs(f);
+    }
+    // After the filter settles, only the tone is left.
+    CHECK(after == doctest::Approx(audio::rms_dbfs(sine(960, 400, 0.3f))).epsilon(0.02));
+
+    // A pure offset goes to (almost) nothing: the gate stays closed.
+    audio::DcBlocker dc2;
+    std::vector<float> flat(960, 0.2f);
+    for (int frame = 0; frame < 50; frame++) {
+        std::fill(flat.begin(), flat.end(), 0.2f);
+        dc2.process(flat);
+    }
+    CHECK(audio::rms_dbfs(flat) < -60.0f);
+}
+
+TEST_CASE("engine: a microphone with a DC offset does not open the gate") {
+    audio::Engine e;
+    Capture net;
+    auto t = audio::Clock::now();
+    std::vector<float> offset(960, 0.2f);   // -14 dBFS of pure offset
+    for (int f = 0; f < 100; f++) {
+        e.on_capture(offset.data(), offset.size());
+        e.tick(&net, t);
+    }
+    // The first frames may pass while the filter settles; after that, quiet.
+    CHECK(e.input_level_db() < -60.0f);
+    CHECK_FALSE(e.talking());
+    auto c = e.take_input_check();
+    CHECK(c.frames == 100);
+    CHECK(c.dc == doctest::Approx(0.2));
+    CHECK(c.raw_rms_db == doctest::Approx(-14.0).epsilon(0.01));
 }

@@ -4,6 +4,16 @@
 
 namespace audio {
 
+void DcBlocker::process(std::span<float> frame) {
+    constexpr float r = 0.995f;
+    for (float& x : frame) {
+        float y = x - x1_ + r * y1_;
+        x1_ = x;
+        y1_ = y;
+        x = y;
+    }
+}
+
 float rms_dbfs(std::span<const float> frame) {
     if (frame.empty()) return -100.0f;
     double sum = 0;

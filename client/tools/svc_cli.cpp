@@ -14,6 +14,11 @@
 //   listen S    print every VOICE frame that arrives in the next S seconds
 //   mute        stop sending VOICE (one END if talking); PINGs go on
 //   unmute
+//   mic-check S needs --audio: for S seconds, once a second, what the
+//               microphone delivers (no server needed, --server optional):
+//               mic dc=... raw_rms_db=... rms_db=... peak=...
+//               dc is a constant offset, raw_rms_db the level with it,
+//               rms_db the level after the DC blocker (what the app's meter shows)
 //   wait S      keep the connection alive for S seconds (PINGs go on)
 //   bye         send BYE and close
 //   forget      forget the pinned key of this server (after "identity changed")
@@ -81,7 +86,7 @@ int usage(const char* why) {
                  "usage: svc_cli --server HOST:PORT [--config-dir DIR] [--name NAME]\n"
                  "               [--password-file FILE] [--seq-start N] [--null-audio | --audio] COMMAND...\n"
                  "commands: enroll | login | ping | roster | room N | talk N | listen S | wait S |\n"
-                 "          mute | unmute | bye | forget\n",
+                 "          mute | unmute | bye | forget | mic-check S\n",
                  why);
     return 2;
 }
@@ -225,7 +230,11 @@ public:
             else if (cmd == "ping") rc = ping();
             else if (cmd == "roster") rc = roster();
             else if (cmd == "bye") rc = bye();
-            else if (cmd == "mute" || cmd == "unmute") {
+            else if (cmd == "mic-check") {
+                double secs = 0;
+                if (!arg(secs) || secs <= 0) return usage("mic-check needs seconds");
+                rc = mic_check(secs);
+            } else if (cmd == "mute" || cmd == "unmute") {
                 engine_.set_muted(cmd == "mute");
                 std::printf("ok %s\n", cmd.c_str());
             }
@@ -433,6 +442,24 @@ private:
         conn_.stop();
     }
 
+    int mic_check(double secs) {
+        if (!args_.audio) return fail("error", "mic-check needs --audio");
+        engine_.take_input_check();   // start fresh
+        auto end = Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(secs));
+        while (Clock::now() < end) {
+            pump_until(std::min(end, Clock::now() + 1s), [] { return false; });
+            auto c = engine_.take_input_check();
+            if (c.frames == 0) {
+                std::printf("mic no samples (is there a microphone?)\n");
+            } else {
+                std::printf("mic dc=%+.4f raw_rms_db=%.1f rms_db=%.1f peak=%.3f\n", c.dc, c.raw_rms_db, c.rms_db,
+                            c.peak);
+            }
+            std::fflush(stdout);
+        }
+        return 0;
+    }
+
     int bye() {
         bool was = connected();
         leave();
@@ -503,8 +530,9 @@ int main(int argc, char** argv) {
             a.commands.push_back(s);
         }
     }
-    if (server.empty()) return usage("--server is required");
-    if (!parse_server(server, a.host, a.port)) return usage("bad --server");
+    bool only_mic_check = a.commands.size() == 2 && a.commands[0] == "mic-check";
+    if (server.empty() && !only_mic_check) return usage("--server is required");
+    if (!server.empty() && !parse_server(server, a.host, a.port)) return usage("bad --server");
     if (a.commands.empty()) return usage("no commands");
     return Cli(std::move(a)).run();
 }

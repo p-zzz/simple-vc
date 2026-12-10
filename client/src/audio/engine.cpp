@@ -68,6 +68,7 @@ bool Engine::start(Backend backend, std::string& error, std::string& warning) {
         return false;
     }
     dev_ = std::make_unique<Devices>();
+    dc_blocker_.reset();
 
     ma_backend null_backend[] = {ma_backend_null};
     ma_context_config ctx_cfg = ma_context_config_init();
@@ -189,6 +190,16 @@ void Engine::send_frames(VoiceSink* sink) {
     while (capture_ring_.size() >= frame_samples) {
         capture_ring_.read(frame_.data(), frame_samples);
         stats_.frames_captured++;
+        for (float x : frame_) {
+            check_sum_ += x;
+            check_sq_ += static_cast<double>(x) * x;
+            check_peak_ = std::max(check_peak_, static_cast<double>(std::fabs(x)));
+        }
+        // Remove a DC offset before anything measures or encodes the sound.
+        dc_blocker_.process(frame_);
+        for (float x : frame_) check_sq_filtered_ += static_cast<double>(x) * x;
+        check_samples_ += frame_samples;
+        check_frames_++;
         float level = rms_dbfs(frame_);
         input_level_db_.store(level);
         gate_.set_threshold_db(threshold_db_.load());
@@ -306,6 +317,22 @@ void Engine::fill_outputs(Clock::time_point now) {
             o.active.store(false, std::memory_order_release);
         }
     }
+}
+
+Engine::InputCheck Engine::take_input_check() {
+    InputCheck c;
+    c.frames = check_frames_;
+    if (check_samples_ > 0) {
+        auto n = static_cast<double>(check_samples_);
+        auto db = [](double ms) { return ms > 1e-10 ? 10.0 * std::log10(ms) : -100.0; };
+        c.dc = check_sum_ / n;
+        c.raw_rms_db = db(check_sq_ / n);
+        c.rms_db = db(check_sq_filtered_ / n);
+        c.peak = check_peak_;
+    }
+    check_sum_ = check_sq_ = check_sq_filtered_ = check_peak_ = 0;
+    check_samples_ = check_frames_ = 0;
+    return c;
 }
 
 std::chrono::milliseconds Engine::tick_interval() const {

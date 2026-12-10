@@ -6,6 +6,21 @@
 
 namespace audio {
 
+// Removes a constant offset (DC) from the microphone signal. Some built-in
+// microphones deliver their signal shifted away from zero; the offset counts
+// fully in the level and can hide speech completely. A one-pole high-pass:
+//   y[n] = x[n] - x[n-1] + r * y[n-1],  r = 0.995 (corner about 40 Hz at 48 kHz)
+// Speech is well above that, so it passes unchanged.
+class DcBlocker {
+public:
+    void process(std::span<float> frame);
+    void reset() { x1_ = 0; y1_ = 0; }
+
+private:
+    float x1_ = 0;
+    float y1_ = 0;
+};
+
 // Root mean square level in dB relative to full scale (0 dBFS = a full-scale
 // square wave). Silence gives -100.
 float rms_dbfs(std::span<const float> frame);

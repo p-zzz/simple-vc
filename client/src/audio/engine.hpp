@@ -103,6 +103,17 @@ public:
     void finish_talk(VoiceSink* sink);
     // After a disconnect or reconnect: ids are given out again, forget them all.
     void forget_speakers();
+
+    // The microphone before and after the DC blocker, since the last call
+    // (for svc_cli's mic-check). Network thread.
+    struct InputCheck {
+        std::uint64_t frames = 0;
+        double dc = 0;           // mean of the raw samples: the offset
+        double raw_rms_db = -100;
+        double rms_db = -100;    // after the DC blocker: what the meter shows
+        double peak = 0;         // largest raw sample, 1.0 = full scale
+    };
+    InputCheck take_input_check();
     // When the next tick() is due, as a wait from now.
     std::chrono::milliseconds tick_interval() const;
     Stats stats() const;
@@ -161,6 +172,7 @@ private:
     // sending (network thread)
     Encoder encoder_;
     VoiceGate gate_;
+    DcBlocker dc_blocker_;
     std::uint16_t seq_ = 0;
     std::atomic<bool> talking_{false};
     std::atomic<bool> muted_{false};
@@ -185,6 +197,8 @@ private:
 
     // statistics (network thread)
     Stats stats_;
+    double check_sum_ = 0, check_sq_ = 0, check_sq_filtered_ = 0, check_peak_ = 0;
+    std::uint64_t check_samples_ = 0, check_frames_ = 0;
     JitterBuffer::Stats retired_jitter_;      // from speakers that left
     double decoded_energy_ = 0;
     std::uint64_t decoded_samples_ = 0;
