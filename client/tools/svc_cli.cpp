@@ -249,11 +249,11 @@ public:
                 return usage(("unknown command " + cmd).c_str());
             }
             if (rc != 0) {
-                conn_.stop();
+                leave();
                 return rc;
             }
         }
-        conn_.stop();
+        leave();
         return 0;
     }
 
@@ -427,9 +427,15 @@ private:
         return 0;
     }
 
+    // END before BYE, if a talk is still going on.
+    void leave() {
+        if (args_.audio && connected()) engine_.finish_talk(&sink_);
+        conn_.stop();
+    }
+
     int bye() {
         bool was = connected();
-        conn_.stop();
+        leave();
         std::printf("ok bye\n");
         return was ? 0 : need_connection();
     }

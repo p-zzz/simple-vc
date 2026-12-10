@@ -98,6 +98,9 @@ public:
     // sink is null while not connected: then nothing is sent and the
     // microphone is only measured.
     void tick(VoiceSink* sink, Clock::time_point now);
+    // Before leaving (BYE) or dropping the connection: if we are talking,
+    // send the END now, so listeners stop at once instead of concealing.
+    void finish_talk(VoiceSink* sink);
     // After a disconnect or reconnect: ids are given out again, forget them all.
     void forget_speakers();
     // When the next tick() is due, as a wait from now.

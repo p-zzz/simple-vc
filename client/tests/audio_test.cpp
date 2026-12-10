@@ -217,7 +217,24 @@ TEST_CASE("engine: microphone to VOICE to speakers, without hardware") {
     CHECK(peak > 0.2);
     CHECK(peak <= 1.0);
 
-    SUBCASE("muting while talking sends one END, then nothing") {
+    SUBCASE("leaving while talking sends one END") {
+        Capture n2;
+        audio::Engine e;
+        for (int f = 0; f < 5; f++) {
+            auto s = sine(960, 400, 0.3f);
+            e.on_capture(s.data(), s.size());
+            e.tick(&n2, t);
+        }
+        REQUIRE(e.talking());
+        e.finish_talk(&n2);
+        CHECK_FALSE(e.talking());
+        REQUIRE(n2.frames.size() == 6);
+        CHECK(n2.frames.back().flags == proto::flag_end);
+        CHECK(n2.frames.back().seq == static_cast<std::uint16_t>(n2.frames[4].seq + 1));
+        e.finish_talk(&n2);   // not talking any more: nothing
+        CHECK(n2.frames.size() == 6);
+    }
+        SUBCASE("muting while talking sends one END, then nothing") {
         Capture n2;
         audio::Engine e;
         for (int f = 0; f < 5; f++) {

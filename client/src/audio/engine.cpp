@@ -214,6 +214,15 @@ void Engine::send_frames(VoiceSink* sink) {
     }
 }
 
+void Engine::finish_talk(VoiceSink* sink) {
+    if (!talking_.load()) return;
+    if (sink != nullptr && sink->send_voice(seq_, proto::flag_end, {})) stats_.talks_ended++;
+    seq_++;
+    talking_.store(false);
+    // Close the gate too: the next sound starts a new talk with a fresh encoder.
+    gate_.close();
+}
+
 Engine::Speaker* Engine::speaker_for(std::uint16_t id, Clock::time_point now) {
     Speaker* free_slot = nullptr;
     for (std::size_t i = 0; i < max_speakers; i++) {
