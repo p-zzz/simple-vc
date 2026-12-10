@@ -168,7 +168,9 @@ private:
 
     // receiving
     std::array<Output, max_speakers> outputs_;
-    std::array<Speaker, max_speakers> speakers_;
+    // On the heap: 32 jitter buffers are about 600 KB, too much for a stack
+    // (Windows gives a thread 1 MB), and an Engine may well be a local variable.
+    std::unique_ptr<std::array<Speaker, max_speakers>> speakers_ = std::make_unique<std::array<Speaker, max_speakers>>();
     std::array<float, frame_samples> pcm_{};
     std::atomic<std::uint64_t> underruns_{0};
     std::array<float, 1024> mix_scratch_{};   // playback callback only

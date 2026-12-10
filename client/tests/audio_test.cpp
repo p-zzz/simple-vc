@@ -155,6 +155,12 @@ TEST_CASE("opus: CBR frames decode back to the same tone") {
     CHECK(enc.encode(sine(960, 400, 0.3f), pkt) == 40);
 }
 
+TEST_CASE("engine: small enough to be a local variable") {
+    // Windows gives a thread a 1 MB stack. The big parts (32 jitter buffers)
+    // must live on the heap, or a few Engines on the stack overflow it.
+    CHECK(sizeof(audio::Engine) < 64 * 1024);
+}
+
 TEST_CASE("engine: microphone to VOICE to speakers, without hardware") {
     audio::Engine talker, listener;
     Capture net;

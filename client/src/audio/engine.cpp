@@ -217,13 +217,13 @@ void Engine::send_frames(VoiceSink* sink) {
 Engine::Speaker* Engine::speaker_for(std::uint16_t id, Clock::time_point now) {
     Speaker* free_slot = nullptr;
     for (std::size_t i = 0; i < max_speakers; i++) {
-        Speaker& s = speakers_[i];
+        Speaker& s = (*speakers_)[i];
         if (s.in_use && s.id == id) return &s;
         // A slot is only reused when the callback has played all of it.
         if (!s.in_use && !free_slot && outputs_[i].ring.size() == 0) free_slot = &s;
     }
     if (!free_slot) return nullptr;
-    std::size_t i = static_cast<std::size_t>(free_slot - speakers_.data());
+    std::size_t i = static_cast<std::size_t>(free_slot - speakers_->data());
     free_slot->in_use = true;
     free_slot->id = id;
     free_slot->jitter.reset();
@@ -249,7 +249,7 @@ void Engine::on_voice(std::uint16_t speaker, const proto::Voice& v, Clock::time_
 
 void Engine::fill_outputs(Clock::time_point now) {
     for (std::size_t i = 0; i < max_speakers; i++) {
-        Speaker& s = speakers_[i];
+        Speaker& s = (*speakers_)[i];
         Output& o = outputs_[i];
         if (!s.in_use) {
             // A slot given up while sound was still in its ring stays active
@@ -301,7 +301,7 @@ void Engine::fill_outputs(Clock::time_point now) {
 
 std::chrono::milliseconds Engine::tick_interval() const {
     for (std::size_t i = 0; i < max_speakers; i++) {
-        if (speakers_[i].in_use || outputs_[i].active.load(std::memory_order_relaxed)) return tick_interval_playing;
+        if ((*speakers_)[i].in_use || outputs_[i].active.load(std::memory_order_relaxed)) return tick_interval_playing;
     }
     return tick_interval_quiet;
 }
@@ -320,7 +320,7 @@ void Engine::analyse_decoded(std::span<const float> pcm) {
 
 void Engine::forget_speakers() {
     for (std::size_t i = 0; i < max_speakers; i++) {
-        Speaker& s = speakers_[i];
+        Speaker& s = (*speakers_)[i];
         if (!s.in_use) continue;
         add(retired_jitter_, s.jitter.stats());
         s.jitter = JitterBuffer{};
@@ -343,8 +343,8 @@ void Engine::set_speaker_volume(std::uint16_t id, float db, bool muted) {
 void Engine::apply_gains() {
     std::lock_guard lock(volume_mutex_);
     for (std::size_t i = 0; i < max_speakers; i++) {
-        if (!speakers_[i].in_use) continue;
-        auto it = volume_.find(speakers_[i].id);
+        if (!(*speakers_)[i].in_use) continue;
+        auto it = volume_.find((*speakers_)[i].id);
         outputs_[i].gain.store(it == volume_.end() ? 1.0f : it->second);
     }
 }
@@ -354,7 +354,7 @@ Stats Engine::stats() const {
     s.capture_overflows = capture_overflows_.load();
     s.playback_underruns = underruns_.load();
     s.jitter = retired_jitter_;
-    for (const auto& sp : speakers_) {
+    for (const auto& sp : *speakers_) {
         if (sp.in_use) add(s.jitter, sp.jitter.stats());
     }
     if (decoded_samples_ > 0) {

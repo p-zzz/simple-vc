@@ -38,10 +38,12 @@ jobs:
           cmake -S client -B client/build -DCMAKE_BUILD_TYPE=Debug -DSVC_SANITIZE=ON
           cmake --build client/build -j "$(nproc)"
 
-      - name: Unit tests
+      - name: Unit tests (with a 1 MB stack, like Windows)
         env:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: client/build/svc_tests
+        run: |
+          ulimit -s 1024
+          client/build/svc_tests
 
       - name: End-to-end tests against the real server (127.0.0.1)
         run: scripts/e2e.sh
@@ -77,10 +79,12 @@ jobs:
           cmake -S client -B client/build -DCMAKE_BUILD_TYPE=Debug -DSVC_SANITIZE=ON
           cmake --build client/build -j "$(nproc)"
 
-      - name: Unit tests
+      - name: Unit tests (with a 1 MB stack, like Windows)
         env:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: client/build/svc_tests
+        run: |
+          ulimit -s 1024
+          client/build/svc_tests
 
       - name: End-to-end tests against the real server (127.0.0.1)
         run: scripts/e2e.sh
