@@ -302,7 +302,7 @@ Payload of Noise message 3, before it is encrypted:
 | 0x04 | banned | |
 | 0x05 | enrollment_closed | |
 | 0x06 | bad_password | |
-| 0x07 | bad_name | invalid (empty, longer than 32 bytes, not UTF-8, a control character, or a space at either end) or already taken (compared ignoring upper and lower case) |
+| 0x07 | bad_name | invalid (empty, not UTF-8, a control character, or a space at either end) or already taken (compared ignoring upper and lower case) |
 | 0x08 | too_many_attempts | rate limit, try later |
 | 0x09 | try_again | the server lost this handshake, or could not read the client's FINISH. Start again from HELLO |
 
